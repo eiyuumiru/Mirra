@@ -19,10 +19,63 @@ from state import write_state
 from lifetime import emit_event
 from redaction import redact_text, redact_value
 
-# Intel builds whose AVConference still imports VCPDecompressionSessionCreate
-# from VideoProcessing, so the decoder hook interposes the same call.
+# Intel builds verified on a real stream. This only marks a host as verified;
+# compatibility is decided from the actual binaries (see binary_profile).
 INSPECTED_BUILDS = ('25G332', '25G342')
 INSPECTED_BUILD = INSPECTED_BUILDS[0]
+# (build, AVConference uuid, VideoProcessing uuid) verified on a real stream.
+VERIFIED_BINARIES = (('25G342', 'CDB25780-AFAA-326D-A5C9-B8628DF915C4', '3EE0D5DE-F382-3E55-B793-03DCA33EB76E'),)
+
+AVCONFERENCE = '/System/Library/PrivateFrameworks/AVConference.framework/AVConference'
+VIDEOPROCESSING = '/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing'
+CREATE_SYMBOL = '_VCPDecompressionSessionCreate'
+UUID_PATTERN = re.compile(r'[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}')
+
+
+def parse_dyld_uuid(text):
+    """The line after -uuid: when it is a UUID."""
+    lines = iter(text.splitlines())
+    if not any(line.strip() == '-uuid:' for line in lines):
+        return None
+    value = next(lines, '').strip()
+    return value.upper() if UUID_PATTERN.fullmatch(value) else None
+
+
+def _dyld_section(text, name):
+    inside = False
+    for line in text.splitlines():
+        line = line.strip()
+        if inside and line.startswith('-') and line.endswith(':'):
+            return
+        if inside:
+            yield line
+        elif line == name:
+            inside = True
+
+
+def parse_imports_create(text):
+    """dyld_info -imports lists `_VCPDecompressionSessionCreate (from VideoProcessing)`."""
+    return any(line.split(None, 1)[:1] == [CREATE_SYMBOL] and ' '.join(line.split()[1:]) == '(from VideoProcessing)'
+               for line in _dyld_section(text, '-imports:'))
+
+
+def parse_exports_create(text):
+    """dyld_info -exports lists `<offset> <symbol>`."""
+    return any(CREATE_SYMBOL in line.split() for line in _dyld_section(text, '-exports:'))
+
+
+def binary_profile():
+    """Actual AVConference/VideoProcessing ABI; never fails, unreadable fields are None/False."""
+    def read(flag, path):
+        try:
+            result = subprocess.run(('/usr/bin/dyld_info', '-uuid', flag, path),
+                                    capture_output=True, text=True, timeout=5)
+            return result.stdout if result.returncode == 0 else ''
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return ''
+    avc, vp = read('-imports', AVCONFERENCE), read('-exports', VIDEOPROCESSING)
+    return {'avconference_uuid': parse_dyld_uuid(avc), 'videoprocessing_uuid': parse_dyld_uuid(vp),
+            'imports_create': parse_imports_create(avc), 'exports_create': parse_exports_create(vp)}
 
 
 def host_profile():
@@ -31,21 +84,38 @@ def host_profile():
         return result.stdout.strip()
     return {'model': read('/usr/sbin/sysctl', '-n', 'hw.model'),
             'architecture': platform.machine(),
-            'build': read('/usr/bin/sw_vers', '-buildVersion')}
+            'build': read('/usr/bin/sw_vers', '-buildVersion'),
+            'binaries': binary_profile()}
 
 
 def select_route(mode, host):
-    """Select by inspected ABI; auto filters the actual stream in the hook."""
+    """Select by the actual ABI; auto filters the actual stream in the hook.
+    Known builds/binaries only mark it verified."""
     if mode not in ('auto', 'normal', 'no_fls'):
         raise ValueError('Unknown decoder route setting')
-    compatible = host.get('architecture') == 'x86_64' and host.get('build') in INSPECTED_BUILDS
+    x86 = host.get('architecture') == 'x86_64'
+    known = host.get('build') in INSPECTED_BUILDS
+    binaries = host.get('binaries') if isinstance(host.get('binaries'), dict) else None
+    compatible = (x86 and binaries.get('imports_create') is True and binaries.get('exports_create') is True
+                  if binaries is not None else x86 and known)
+    pair = (binaries.get('avconference_uuid'), binaries.get('videoprocessing_uuid')) if binaries is not None else None
+    verified = known or (pair is not None and any(pair == entry[1:] for entry in VERIFIED_BINARIES))
     enabled = mode == 'no_fls' or (mode == 'auto' and compatible)
     if enabled and not compatible:
-        raise RuntimeError('The decoder route has been inspected for Intel macOS builds ' + ', '.join(INSPECTED_BUILDS) + ' only')
-    reason = ('explicit decoder route' if mode != 'auto' else
-              'automatic Display P3/FLS compatibility' if enabled else 'normal decoder for this host')
+        raise RuntimeError('AVConference on this host does not import VCPDecompressionSessionCreate from VideoProcessing '
+                           '(or it could not be inspected)' if x86 else 'The decoder route requires an Intel Mac')
+    if mode != 'auto':
+        reason = 'explicit decoder route'
+    elif enabled:
+        reason = ('automatic Display P3/FLS compatibility' if verified else
+                  'automatic Display P3/FLS compatibility (unverified binaries; hook validates arguments)')
+    elif x86 and binaries is not None:
+        reason = 'normal decoder: AVConference does not import VCPDecompressionSessionCreate from VideoProcessing'
+    else:
+        reason = 'normal decoder for this host'
     return {'requested': mode, 'mode': 'no_fls' if enabled else 'normal',
             'enabled': enabled, 'policy': 'fls_p3' if mode == 'auto' else 'all_h264',
+            'verification': 'incompatible' if not compatible else 'verified' if verified else 'unverified',
             'host': dict(host), 'reason': reason}
 
 

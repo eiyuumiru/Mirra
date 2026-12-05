@@ -23,12 +23,68 @@ use serde_json::{json, Map, Value};
 use crate::decoder_route::{self as route, DecoderJob, DecoderUnloadError, JobHooks, RouteError, RoutePaths};
 use crate::util::{self, BirthProbe};
 
-/// Intel builds whose AVConference still imports VCPDecompressionSessionCreate
-/// from VideoProcessing, so the decoder hook interposes the same call.
+/// Intel builds verified on a real stream. This only marks a host as verified;
+/// compatibility is decided from the actual binaries (see [`binary_profile`]).
 pub const INSPECTED_BUILDS: [&str; 2] = ["25G332", "25G342"];
 pub const INSPECTED_BUILD: &str = INSPECTED_BUILDS[0];
+/// `(build, AVConference uuid, VideoProcessing uuid)` verified on a real stream.
+pub const VERIFIED_BINARIES: &[(&str, &str, &str)] =
+    &[("25G342", "CDB25780-AFAA-326D-A5C9-B8628DF915C4", "3EE0D5DE-F382-3E55-B793-03DCA33EB76E")];
 
-/// `{'model', 'architecture', 'build'}` of this host.
+const AVCONFERENCE: &str = "/System/Library/PrivateFrameworks/AVConference.framework/AVConference";
+const VIDEOPROCESSING: &str = "/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing";
+const CREATE_SYMBOL: &str = "_VCPDecompressionSessionCreate";
+
+/// The line after `-uuid:` when it is a UUID.
+pub fn parse_dyld_uuid(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    lines.find(|l| l.trim() == "-uuid:")?;
+    let value = lines.next()?.trim();
+    let valid = value.len() == 36
+        && value.chars().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
+    valid.then(|| value.to_ascii_uppercase())
+}
+
+fn dyld_section<'a>(text: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let name = name.to_string();
+    text.lines().skip_while(move |l| l.trim() != name).skip(1)
+        .take_while(|l| !(l.trim().starts_with('-') && l.trim().ends_with(':'))).map(str::trim)
+}
+
+/// `dyld_info -imports` lists `_VCPDecompressionSessionCreate (from VideoProcessing)`.
+pub fn parse_imports_create(text: &str) -> bool {
+    dyld_section(text, "-imports:").any(|l| {
+        let mut words = l.split_whitespace();
+        words.next() == Some(CREATE_SYMBOL) && words.collect::<Vec<_>>().join(" ") == "(from VideoProcessing)"
+    })
+}
+
+/// `dyld_info -exports` lists `<offset> <symbol>`.
+pub fn parse_exports_create(text: &str) -> bool {
+    dyld_section(text, "-exports:").any(|l| l.split_whitespace().any(|w| w == CREATE_SYMBOL))
+}
+
+/// Actual AVConference/VideoProcessing ABI: UUIDs and the create symbol link.
+/// Never fails; unreadable fields are null/false.
+pub fn binary_profile() -> Map<String, Value> {
+    let read = |flag: &str, path: &str| -> String {
+        let options = RunOptions::new().capture().timeout(Duration::from_secs(5));
+        match subprocess::run(&["/usr/bin/dyld_info", "-uuid", flag, path], &options) {
+            Ok(reply) if reply.success() => reply.stdout_text(),
+            _ => String::new(),
+        }
+    };
+    let (avc, vp) = (read("-imports", AVCONFERENCE), read("-exports", VIDEOPROCESSING));
+    let uuid = |text: &str| parse_dyld_uuid(text).map_or(Value::Null, Value::from);
+    let mut binaries = Map::new();
+    binaries.insert("avconference_uuid".into(), uuid(&avc));
+    binaries.insert("videoprocessing_uuid".into(), uuid(&vp));
+    binaries.insert("imports_create".into(), Value::from(parse_imports_create(&avc)));
+    binaries.insert("exports_create".into(), Value::from(parse_exports_create(&vp)));
+    binaries
+}
+
+/// `{'model', 'architecture', 'build', 'binaries'}` of this host.
 pub fn host_profile() -> Result<Map<String, Value>> {
     let read = |args: &[&str]| -> Result<String> {
         let reply = subprocess::run(args, &RunOptions::new().capture().check().timeout(Duration::from_secs(5)))?;
@@ -38,33 +94,53 @@ pub fn host_profile() -> Result<Map<String, Value>> {
     host.insert("model".into(), Value::from(read(&["/usr/sbin/sysctl", "-n", "hw.model"])?));
     host.insert("architecture".into(), Value::from(util::machine()));
     host.insert("build".into(), Value::from(read(&["/usr/bin/sw_vers", "-buildVersion"])?));
+    host.insert("binaries".into(), Value::Object(binary_profile()));
     Ok(host)
 }
 
-/// Select by inspected ABI; `auto` filters the actual stream in the hook.
+/// Select by the actual AVConference/VideoProcessing ABI; `auto` filters the
+/// actual stream in the hook. Known builds/binaries only mark it verified.
 pub fn select_route(mode: &str, host: &Map<String, Value>) -> Result<Map<String, Value>> {
     if !matches!(mode, "auto" | "normal" | "no_fls") {
         return Err(Error::value("Unknown decoder route setting"));
     }
-    let compatible = host.get("architecture").and_then(Value::as_str) == Some("x86_64")
-        && host.get("build").and_then(Value::as_str).is_some_and(|b| INSPECTED_BUILDS.contains(&b));
+    let text = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
+    let x86 = host.get("architecture").and_then(Value::as_str) == Some("x86_64");
+    let known = text(host, "build").is_some_and(|b| INSPECTED_BUILDS.contains(&b.as_str()));
+    let binaries = host.get("binaries").and_then(Value::as_object);
+    let flag = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_bool) == Some(true);
+    let compatible = match binaries {
+        Some(b) => x86 && flag(b, "imports_create") && flag(b, "exports_create"),
+        None => x86 && known,
+    };
+    let pair = binaries.and_then(|b| Some((text(b, "avconference_uuid")?, text(b, "videoprocessing_uuid")?)));
+    let verified = known || pair.is_some_and(|(a, v)| VERIFIED_BINARIES.iter().any(|e| e.1 == a && e.2 == v));
     let enabled = mode == "no_fls" || (mode == "auto" && compatible);
     if enabled && !compatible {
-        return Err(Error::runtime(format!("The decoder route has been inspected for Intel macOS builds {} only",
-            INSPECTED_BUILDS.join(", "))));
+        return Err(Error::runtime(if x86 {
+            "AVConference on this host does not import VCPDecompressionSessionCreate from VideoProcessing (or it could not be inspected)"
+        } else {
+            "The decoder route requires an Intel Mac"
+        }));
     }
     let reason = if mode != "auto" {
         "explicit decoder route"
-    } else if enabled {
+    } else if enabled && verified {
         "automatic Display P3/FLS compatibility"
+    } else if enabled {
+        "automatic Display P3/FLS compatibility (unverified binaries; hook validates arguments)"
+    } else if x86 && binaries.is_some() {
+        "normal decoder: AVConference does not import VCPDecompressionSessionCreate from VideoProcessing"
     } else {
         "normal decoder for this host"
     };
+    let verification = if !compatible { "incompatible" } else if verified { "verified" } else { "unverified" };
     let mut value = Map::new();
     value.insert("requested".into(), Value::from(mode));
     value.insert("mode".into(), Value::from(if enabled { "no_fls" } else { "normal" }));
     value.insert("enabled".into(), Value::from(enabled));
     value.insert("policy".into(), Value::from(if mode == "auto" { "fls_p3" } else { "all_h264" }));
+    value.insert("verification".into(), Value::from(verification));
     value.insert("host".into(), Value::Object(host.clone()));
     value.insert("reason".into(), Value::from(reason));
     Ok(value)
@@ -681,7 +757,61 @@ mod tests {
         assert!(matches!(select_route("FLS", &laptop()), Err(Error::Value(_))));
         let selected = select_route("auto", &laptop()).unwrap();
         let keys: Vec<&String> = selected.keys().collect();
-        assert_eq!(keys, ["requested", "mode", "enabled", "policy", "host", "reason"]);
+        assert_eq!(keys, ["requested", "mode", "enabled", "policy", "verification", "host", "reason"]);
+    }
+
+    const AVC_FIXTURE: &str = "/x/AVConference [x86_64]:\n    -uuid:\n        cdb25780-afaa-326d-a5c9-b8628df915c4\n    -imports:\n      _VCPDecompressionSessionCopyProperty  (from VideoProcessing)\n      _VCPDecompressionSessionCreate  (from VideoProcessing)\n      _abort  (from libSystem)\n";
+    const VP_FIXTURE: &str = "/x/VideoProcessing [x86_64]:\n    -uuid:\n        3EE0D5DE-F382-3E55-B793-03DCA33EB76E\n    -exports:\n        offset      symbol\n        0x0003F18E  _VCPDecompressionSessionCreate\n";
+
+    #[test]
+    fn dyld_parsers() {
+        assert_eq!(parse_dyld_uuid(AVC_FIXTURE).as_deref(), Some("CDB25780-AFAA-326D-A5C9-B8628DF915C4"));
+        assert_eq!(parse_dyld_uuid(VP_FIXTURE).as_deref(), Some("3EE0D5DE-F382-3E55-B793-03DCA33EB76E"));
+        assert_eq!(parse_dyld_uuid("    -imports:\n      _abort  (from libSystem)\n"), None);
+        assert_eq!(parse_dyld_uuid("    -uuid:\n        not-a-uuid\n"), None);
+        assert!(parse_imports_create(AVC_FIXTURE));
+        assert!(!parse_imports_create(&AVC_FIXTURE.replace("Create ", "CreateX ")));
+        assert!(!parse_imports_create(&AVC_FIXTURE.replace("(from VideoProcessing)", "(from Other)")));
+        assert!(!parse_imports_create(VP_FIXTURE));
+        assert!(parse_exports_create(VP_FIXTURE));
+        assert!(!parse_exports_create(&VP_FIXTURE.replace("Create", "Make")));
+        assert!(!parse_exports_create(AVC_FIXTURE));
+    }
+
+    fn with_binaries(build: &str, avc: &str, vp: &str, imports: bool, exports: bool) -> Map<String, Value> {
+        let mut h = host("MacBookPro16,2", "x86_64", build);
+        h.insert("binaries".into(), json!({"avconference_uuid": avc, "videoprocessing_uuid": vp,
+            "imports_create": imports, "exports_create": exports}));
+        h
+    }
+
+    #[test]
+    fn binary_selection() {
+        let (a, v) = (VERIFIED_BINARIES[0].1, VERIFIED_BINARIES[0].2);
+        let verified = select_route("auto", &with_binaries("25G999", a, v, true, true)).unwrap();
+        assert_eq!((verified["enabled"].clone(), verified["verification"].clone()), (json!(true), json!("verified")));
+        assert_eq!(verified["reason"], "automatic Display P3/FLS compatibility");
+        let unverified = select_route("auto", &with_binaries("25G241", "X", "Y", true, true)).unwrap();
+        assert_eq!((unverified["enabled"].clone(), unverified["verification"].clone()), (json!(true), json!("unverified")));
+        assert!(unverified["reason"].as_str().unwrap().contains("unverified binaries"));
+        let bad = with_binaries("25G342", a, v, false, true);
+        let off = select_route("auto", &bad).unwrap();
+        assert_eq!((off["enabled"].clone(), off["verification"].clone()), (json!(false), json!("incompatible")));
+        assert!(off["reason"].as_str().unwrap().starts_with("normal decoder: AVConference"));
+        assert!(matches!(select_route("no_fls", &bad), Err(Error::Runtime(_))));
+        let mut arm = with_binaries("25G342", a, v, true, true);
+        arm.insert("architecture".into(), json!("arm64"));
+        assert_eq!(select_route("auto", &arm).unwrap()["enabled"], false);
+        let mut missing = with_binaries("25G342", a, v, true, true);
+        missing.insert("binaries".into(), json!({"avconference_uuid": null, "imports_create": false, "exports_create": false}));
+        assert_eq!(select_route("auto", &missing).unwrap()["enabled"], false);
+        assert_eq!(select_route("auto", &laptop()).unwrap()["verification"], "verified");
+    }
+
+    #[test]
+    #[ignore]
+    fn real_binary_profile() {
+        println!("{}", Value::Object(binary_profile()));
     }
 
     type ExitCode = Arc<Mutex<Option<i32>>>;

@@ -21,6 +21,75 @@ LAPTOP = {'architecture': 'x86_64', 'build': '25G332', 'model': 'MacBookPro16,2'
 DESKTOP = dict(LAPTOP, model='MacPro7,1')
 
 
+AVC_FIXTURE = """/x/AVConference [x86_64]:
+    -uuid:
+        cdb25780-afaa-326d-a5c9-b8628df915c4
+    -imports:
+      _VCPDecompressionSessionCopyProperty  (from VideoProcessing)
+      _VCPDecompressionSessionCreate  (from VideoProcessing)
+      _abort  (from libSystem)
+"""
+VP_FIXTURE = """/x/VideoProcessing [x86_64]:
+    -uuid:
+        3EE0D5DE-F382-3E55-B793-03DCA33EB76E
+    -exports:
+        offset      symbol
+        0x0003F18E  _VCPDecompressionSessionCreate
+"""
+
+
+def binaries_host(build='25G342', avc=decoder.VERIFIED_BINARIES[0][1], vp=decoder.VERIFIED_BINARIES[0][2],
+                  imports=True, exports=True, **extra):
+    return dict(LAPTOP, build=build, binaries={'avconference_uuid': avc, 'videoprocessing_uuid': vp,
+                                                'imports_create': imports, 'exports_create': exports}, **extra)
+
+
+class BinaryProfileTests(unittest.TestCase):
+    def test_dyld_parsers(self):
+        self.assertEqual(decoder.parse_dyld_uuid(AVC_FIXTURE), 'CDB25780-AFAA-326D-A5C9-B8628DF915C4')
+        self.assertEqual(decoder.parse_dyld_uuid(VP_FIXTURE), '3EE0D5DE-F382-3E55-B793-03DCA33EB76E')
+        self.assertIsNone(decoder.parse_dyld_uuid('    -imports:\n      _abort  (from libSystem)\n'))
+        self.assertIsNone(decoder.parse_dyld_uuid('    -uuid:\n        not-a-uuid\n'))
+        self.assertTrue(decoder.parse_imports_create(AVC_FIXTURE))
+        self.assertFalse(decoder.parse_imports_create(AVC_FIXTURE.replace('Create ', 'CreateX ')))
+        self.assertFalse(decoder.parse_imports_create(AVC_FIXTURE.replace('(from VideoProcessing)', '(from Other)')))
+        self.assertFalse(decoder.parse_imports_create(VP_FIXTURE))
+        self.assertTrue(decoder.parse_exports_create(VP_FIXTURE))
+        self.assertFalse(decoder.parse_exports_create(VP_FIXTURE.replace('Create', 'Make')))
+        self.assertFalse(decoder.parse_exports_create(AVC_FIXTURE))
+
+    def test_binary_profile_never_fails(self):
+        with patch.object(decoder.subprocess, 'run', side_effect=OSError):
+            self.assertEqual(decoder.binary_profile(), {'avconference_uuid': None, 'videoprocessing_uuid': None,
+                                                        'imports_create': False, 'exports_create': False})
+
+    def test_verified_binaries(self):
+        value = decoder.select_route('auto', binaries_host(build='25G999'))
+        self.assertTrue(value['enabled'])
+        self.assertEqual(value['verification'], 'verified')
+        self.assertEqual(value['reason'], 'automatic Display P3/FLS compatibility')
+
+    def test_unverified_compatible_binaries_are_enabled(self):
+        value = decoder.select_route('auto', binaries_host(build='25G241', avc='X', vp='Y'))
+        self.assertTrue(value['enabled'])
+        self.assertEqual(value['verification'], 'unverified')
+        self.assertIn('unverified binaries', value['reason'])
+
+    def test_incompatible_binaries(self):
+        host = binaries_host(imports=False)
+        value = decoder.select_route('auto', host)
+        self.assertFalse(value['enabled'])
+        self.assertEqual(value['verification'], 'incompatible')
+        self.assertTrue(value['reason'].startswith('normal decoder: AVConference'))
+        with self.assertRaises(RuntimeError):
+            decoder.select_route('no_fls', host)
+        self.assertFalse(decoder.select_route('auto', binaries_host(avc=None, imports=False, exports=False))['enabled'])
+
+    def test_arm64_is_disabled_and_legacy_host_unchanged(self):
+        self.assertFalse(decoder.select_route('auto', binaries_host(architecture='arm64'))['enabled'])
+        self.assertEqual(decoder.select_route('auto', LAPTOP)['verification'], 'verified')
+
+
 class ProfileTests(unittest.TestCase):
     def test_video_observations_require_session_evidence_and_preserve_unknown_frames(self):
         with tempfile.TemporaryDirectory() as temporary:

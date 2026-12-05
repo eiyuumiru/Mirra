@@ -6,13 +6,28 @@ stream's color metadata and decoder options, not the Mac model or display settin
 
 ## Automatic selection
 
-On the inspected Intel build `25G332`, native support loads the compatibility
-hook. It removes `NegotiationDetails` only for H.264 streams whose options contain
+On Intel Macs, native support inspects the actual binaries with `dyld_info`
+rather than trusting a macOS build number. The compatibility hook is loaded when
+AVConference imports `_VCPDecompressionSessionCreate` from VideoProcessing and
+VideoProcessing exports it. The host profile records both UUIDs and these two
+checks as `binaries`.
+
+The decision is logged as `verification`. `verified` means the build (`25G332`,
+`25G342`) or the exact AVConference/VideoProcessing UUID pair was tested on a
+real stream. `unverified` means the binaries are compatible but new to Mirra,
+for example another macOS 26 build; the hook is still loaded. `incompatible`
+means the symbol link is missing or could not be inspected, and `auto` uses the
+normal route.
+
+The hook removes `NegotiationDetails` only for H.264 streams whose options contain
 `FLS` and whose SPS identifies Display P3 (color primaries 12). Other streams and
-options pass through unchanged. The selected policy and actual decoder results
-are recorded in the logs. Uninspected architectures and builds use the normal route.
-This includes macOS 15: accepting a host's media interfaces does not automatically
-enable a decoder hook that has not been inspected on that OS.
+options pass through unchanged. The hook validates its arguments and passes
+through on anything unexpected, logging `skipped=<reason>`. If the adapted create
+call fails, it retries with the original specification and logs `fallback=1`.
+The selected policy and actual decoder results are recorded in the logs.
+Non-Intel hosts use the normal route. This includes macOS 15 unless its binaries
+pass the same check: accepting a host's media interfaces alone does not enable
+the hook.
 
 If automatic setup cannot unload AVConference, Mirra restores and verifies
 Apple's original service before continuing with the normal decoder. The logs
@@ -26,9 +41,9 @@ The advanced `host.decoder_route` setting accepts:
 
 | Value | Behavior |
 | --- | --- |
-| `auto` | Handle Display P3/FLS H.264 streams on the supported Intel build |
+| `auto` | Handle Display P3/FLS H.264 streams when AVConference imports the interposed call (verified or unverified binaries) |
 | `normal` | Use the normal decoder route |
-| `no_fls` | Remove `NegotiationDetails` for all H.264 streams on the supported Intel build |
+| `no_fls` | Remove `NegotiationDetails` for all H.264 streams; fails on a host whose binaries are incompatible |
 
 Apply profile changes through [Configuration](Configuration.md). The setting
 controls decoder compatibility rather than image sharpening or output resolution.
