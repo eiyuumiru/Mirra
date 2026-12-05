@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1
+
+- Select the decoder compatibility route from the installed AVConference and
+  VideoProcessing binaries instead of a fixed list of macOS builds, so Intel
+  hosts on other macOS 26 builds, such as 26.7.1 (`25G241`), are no longer forced
+  to the normal decoder. Record the binary UUIDs and whether the build is
+  verified, unverified or incompatible in `decoder-route.json`.
+- Validate decoder hook arguments and pass unexpected calls through unchanged,
+  and retry with Apple's original decoder options when the adapted creation fails.
+
+Validation passed the Rust workspace tests, 432 Python regressions and 28 decoder
+hook cases. The binary check matches the verified pair on `25G342`; a fresh
+physical-device mirroring test on an unverified build was not performed. Local
+builds use ad-hoc signing and are not notarized.
+
 ## 0.2.0
 
 - Replace the legacy macOS interface with SwiftUI, including guided pairing,

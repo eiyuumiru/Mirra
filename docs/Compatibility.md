@@ -51,9 +51,10 @@ driver stack; it should preserve a working configuration for comparison.
 | HighDelay/NullMoth NVIDIA Metal variants | Metal and video codec components are separate. Identify the installed fork/package and OS, then test public decoding and the native stream; gaming or Vulkan success does not verify VideoToolbox |
 | Other community accelerators, software rendering or unsupported GPUs | Unverified. A Metal device name, decoder session or claimed hardware property alone does not prove usable Mirroring output |
 
-Mirra's decoder hook addresses the inspected Display P3/FLS creation failure on
-`25G332`. It preserves compressed samples and stream metadata, and applies only
-to the selected supported policy. See [Decoder](Decoder.md) for exact matching
+Mirra's decoder hook addresses the Display P3/FLS creation failure inspected on
+`25G332`. It loads on Intel hosts whose AVConference imports the interposed
+decoder call, marking other builds as unverified, preserves compressed samples
+and stream metadata, and applies only to the selected supported policy. See [Decoder](Decoder.md) for exact matching
 and restoration behavior. A small Baseline frame does not exercise this path.
 
 Graphics configuration belongs to the GPU/patch project's supported OS and
