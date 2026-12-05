@@ -10,6 +10,13 @@ static CMVideoFormatDescriptionRef receivedFormat;
 static const VTDecompressionOutputCallbackRecord *receivedCallback;
 static VTDecompressionSessionRef *receivedSession;
 static unsigned calls;
+static NSMutableArray *history;     // every specification received, in order
+static VTDecompressionSessionRef sessionAtEntry[4];
+static OSStatus script[4];          // status per call since resetScript(); -123 afterwards
+static unsigned scriptLength, scriptIndex;
+static void resetScript(OSStatus first, OSStatus second, unsigned length) {
+    script[0] = first; script[1] = second; scriptLength = length; scriptIndex = 0; history = [NSMutableArray array];
+}
 
 OSStatus fixtureCreate(CFAllocatorRef allocator, CMVideoFormatDescriptionRef format,
     CFDictionaryRef specification, CFDictionaryRef attributes,
@@ -21,7 +28,15 @@ OSStatus fixtureCreate(CFAllocatorRef allocator, CMVideoFormatDescriptionRef for
     receivedAttributes = attributes;
     receivedCallback = callback;
     receivedSession = session;
-    return -123; // Preserve the original decoder's result, including errors.
+    if (history && scriptIndex < 4) {
+        [history addObject:received ? received : (id)NSNull.null];
+        sessionAtEntry[scriptIndex] = session ? *session : NULL;
+    }
+    OSStatus status = scriptIndex < scriptLength ? script[scriptIndex] : -123;
+    scriptIndex++;
+    // A failing create may leave junk in the out-parameter; the hook must reset it.
+    if (status && session && history) *session = (VTDecompressionSessionRef)(uintptr_t)0x1;
+    return status; // Preserve the original decoder's result, including errors.
 }
 
 static CMVideoFormatDescriptionRef formatFor(BOOL p3) {
@@ -43,8 +58,10 @@ static void check(CMVideoFormatDescriptionRef format, NSDictionary *options, BOO
     VTDecompressionOutputCallbackRecord callback = {NULL, NULL};
     VTDecompressionSessionRef session = NULL;
     unsigned previousCalls = calls;
+    // Adapted calls succeed here (fallback is covered below); others keep the decoder's error.
+    resetScript(removed ? 0 : -123, -123, 2);
     assert(routedCreate(NULL, format, (__bridge CFDictionaryRef)options,
-        (__bridge CFDictionaryRef)attributes, &callback, &session) == -123);
+        (__bridge CFDictionaryRef)attributes, &callback, &session) == (removed ? 0 : -123));
     assert(calls == previousCalls + 1);
     assert(receivedFormat == format && receivedAttributes == (__bridge CFDictionaryRef)attributes);
     assert(receivedCallback == &callback && receivedSession == &session);
@@ -52,6 +69,13 @@ static void check(CMVideoFormatDescriptionRef format, NSDictionary *options, BOO
     NSMutableDictionary *expected = [options mutableCopy];
     if (removed) [expected removeObjectForKey:@"NegotiationDetails"];
     assert((!received && !expected) || [received isEqual:expected]);
+}
+
+static OSStatus run(CMVideoFormatDescriptionRef format, id options, id attributes, BOOL withSession) {
+    VTDecompressionOutputCallbackRecord callback = {NULL, NULL};
+    VTDecompressionSessionRef session = NULL;
+    return routedCreate(NULL, format, (__bridge CFDictionaryRef)options, (__bridge CFDictionaryRef)attributes,
+        &callback, withSession ? &session : NULL);
 }
 
 int main(void) {
@@ -81,6 +105,53 @@ int main(void) {
         check(p3, fls, YES);
         unsetenv("MIRRA_NO_FLS");
         check(p3, fls, NO);
+        setenv("MIRRA_NO_FLS", "1", 1);
+        // Defensive skips: the original arguments pass through untouched.
+        setenv("MIRRA_DECODER_POLICY", "all_h264", 1);
+        unsigned before = calls;
+        resetScript(0, 0, 4);
+        assert(run(p3, fls, @"not a dictionary", YES) == 0);
+        assert(calls == before + 1 && [received isEqual:fls]);
+        resetScript(0, 0, 4);
+        assert(run(p3, @{ @"NegotiationDetails": @42 }, nil, YES) == 0);
+        assert([received[@"NegotiationDetails"] isEqual:@42]);
+        resetScript(0, 0, 4);
+        assert(run(p3, @{ @"NegotiationDetails": @[@"FLS"] }, nil, YES) == 0);
+        assert([received[@"NegotiationDetails"] isEqual:@[@"FLS"]]);
+        resetScript(0, 0, 4);
+        assert(run(p3, fls, nil, NO) == 0);
+        assert(receivedSession == NULL && [received isEqual:fls]);
+        setenv("MIRRA_DECODER_POLICY", "unknown-policy", 1);
+        resetScript(0, 0, 4);
+        assert(run(p3, fls, nil, YES) == 0 && [received isEqual:fls]);
+        setenv("MIRRA_DECODER_POLICY", "all_h264", 1);
+        // Wrong-typed format object is passed through without being inspected.
+        resetScript(0, 0, 4);
+        assert(run((CMVideoFormatDescriptionRef)(__bridge CFTypeRef)@"not a format", fls, nil, YES) == 0);
+        assert([received isEqual:fls]);
+        // Adapted create succeeds: exactly one call, NegotiationDetails removed.
+        before = calls; resetScript(0, 0, 4);
+        assert(run(p3, fls, nil, YES) == 0 && calls == before + 1);
+        assert(!received[@"NegotiationDetails"] && received[@"OtherOption"]);
+        // Adapted create fails: second call gets the original dictionary and its status is returned.
+        before = calls; resetScript(-77, 0, 2);
+        assert(run(p3, fls, nil, YES) == 0 && calls == before + 2);
+        assert(history.count == 2 && ![history[0] objectForKey:@"NegotiationDetails"]);
+        assert([history[1] isEqual:fls]);
+        assert(sessionAtEntry[1] == NULL);
+        before = calls; resetScript(-77, -88, 2);
+        assert(run(p3, fls, nil, YES) == -88 && calls == before + 2 && [history[1] isEqual:fls]);
+        // Unadapted failure is returned as-is with no retry.
+        before = calls; resetScript(-99, 0, 1);
+        assert(run(p3, @{ @"OtherOption": @1 }, nil, YES) == -99 && calls == before + 1);
+        // A failing hook-less call (disabled) is a plain passthrough.
+        unsetenv("MIRRA_NO_FLS"); before = calls; resetScript(-5, 0, 1);
+        assert(run(p3, fls, nil, YES) == -5 && calls == before + 1 && [received isEqual:fls]);
+        setenv("MIRRA_NO_FLS", "1", 1);
+        hookUnusable = YES; before = calls; resetScript(0, 0, 1);
+        assert(run(p3, fls, nil, YES) == 0 && calls == before + 1 && [received isEqual:fls]);
+        hookUnusable = NO;
+        history = nil;
         CFRelease(p3); CFRelease(standard); CFRelease(hevc); CFRelease(unknown);
         printf("Decoder hook: %u cases passed\n", calls);
     }

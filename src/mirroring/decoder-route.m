@@ -86,30 +86,47 @@ static void record(const char *message) {
     fprintf(stderr, "%s\n", message); fflush(stderr);
     if (routeLog) os_log_with_type(routeLog, OS_LOG_TYPE_DEFAULT, "%{public}s", message);
 }
+static BOOL hookUnusable; // Set by the constructor when the original cannot be resolved.
 static OSStatus routedCreate(CFAllocatorRef allocator, CMVideoFormatDescriptionRef format,
     CFDictionaryRef specification, CFDictionaryRef attributes,
     const VTDecompressionOutputCallbackRecord *callback, VTDecompressionSessionRef *session) {
     const char *enabled = getenv("MIRRA_NO_FLS");
-    if (!enabled || strcmp(enabled, "1") || !format ||
-        CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264 || !specification ||
+    if (hookUnusable || !enabled || strcmp(enabled, "1") || !format || !specification ||
         CFGetTypeID(specification) != CFDictionaryGetTypeID())
+        return VCPDecompressionSessionCreate(allocator, format, specification, attributes, callback, session);
+    const char *skipped = NULL;
+    BOOL formatOK = CFGetTypeID(format) == CMFormatDescriptionGetTypeID();
+    if (formatOK && (CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video ||
+        CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264))
         return VCPDecompressionSessionCreate(allocator, format, specification, attributes, callback, session);
     NSDictionary *original = (__bridge NSDictionary *)specification;
     NSMutableDictionary *adapted = nil;
     id details = original[@"NegotiationDetails"];
-    BOOL fls = [details isKindOfClass:NSString.class] &&
-        [(NSString *)details rangeOfString:@"FLS"].location != NSNotFound;
-    int colourPrimaries = primaries(format);
     const char *policy = getenv("MIRRA_DECODER_POLICY");
     BOOL automatic = policy && !strcmp(policy, "fls_p3");
     BOOL knownPolicy = !policy || !strcmp(policy, "all_h264") || automatic;
-    if (details && knownPolicy && (!automatic || (fls && colourPrimaries == 12))) {
+    if (!formatOK) skipped = "format_type";
+    else if (!session) skipped = "session_null";
+    else if (attributes && CFGetTypeID(attributes) != CFDictionaryGetTypeID()) skipped = "attributes_type";
+    else if (details && ![details isKindOfClass:NSString.class]) skipped = "details_type";
+    else if (!knownPolicy) skipped = "policy";
+    BOOL fls = [details isKindOfClass:NSString.class] &&
+        [(NSString *)details rangeOfString:@"FLS"].location != NSNotFound;
+    int colourPrimaries = formatOK ? primaries(format) : -1;
+    if (!skipped && details && (!automatic || (fls && colourPrimaries == 12))) {
         adapted = [original mutableCopy];
         [adapted removeObjectForKey:@"NegotiationDetails"];
     }
     unsigned index = atomic_fetch_add(&creates, 1) + 1;
     OSStatus status = VCPDecompressionSessionCreate(allocator, format,
         adapted ? (__bridge CFDictionaryRef)adapted : specification, attributes, callback, session);
+    int fallback = 0; OSStatus adaptedStatus = 0;
+    if (adapted && status) {
+        // Never leave the caller worse off than the unhooked path: retry untouched.
+        adaptedStatus = status; fallback = 1;
+        *session = NULL;
+        status = VCPDecompressionSessionCreate(allocator, format, specification, attributes, callback, session);
+    }
     typedef OSStatus (*CopyProperty)(VTDecompressionSessionRef, CFStringRef, CFAllocatorRef, CFTypeRef *);
     CopyProperty copy = (CopyProperty)dlsym(RTLD_DEFAULT, "VCPDecompressionSessionCopyProperty");
     CFTypeRef hardware = NULL; OSStatus query = -1; int usingHardware = -1;
@@ -119,13 +136,14 @@ static OSStatus routedCreate(CFAllocatorRef allocator, CMVideoFormatDescriptionR
             usingHardware = CFBooleanGetValue(hardware) ? 1 : 0;
         if (hardware) CFRelease(hardware);
     }
-    CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
-    char message[512];
+    CMVideoDimensions size = formatOK ? CMVideoFormatDescriptionGetDimensions(format) : (CMVideoDimensions){0, 0};
+    char message[768];
     snprintf(message, sizeof message,
-        "MIRRA_DECODER_ROUTE pid=%d create=%u removed=%d had_fls=%d colour_primaries=%d width=%d height=%d status=%d session_created=%d hardware_query=%d using_hardware=%d secondary_bitfield=%d secondary_flb=%d",
-        getpid(), index, adapted != nil, fls, colourPrimaries, size.width, size.height, (int)status,
+        "MIRRA_DECODER_ROUTE pid=%d create=%u removed=%d had_fls=%d colour_primaries=%d width=%d height=%d status=%d session_created=%d hardware_query=%d using_hardware=%d secondary_bitfield=%d secondary_flb=%d skipped=%s fallback=%d adapted_status=%d",
+        getpid(), index, adapted != nil && !fallback, fls, colourPrimaries, size.width, size.height, (int)status,
         !status && session && *session, (int)query, usingHardware,
-        original[@"NegotiationDetailsBitField"] != nil, original[@"NegotiatedFLB"] != nil);
+        original[@"NegotiationDetailsBitField"] != nil, original[@"NegotiatedFLB"] != nil,
+        skipped ? skipped : "none", fallback, (int)adaptedStatus);
     record(message);
     return status;
 }
@@ -133,7 +151,13 @@ __attribute__((constructor)) static void ready(void) {
     const char *enabled = getenv("MIRRA_NO_FLS");
     if (!enabled || strcmp(enabled, "1")) return;
     routeLog = os_log_create("local.mirra.decoder-test", "decoder");
-    char message[128]; snprintf(message, sizeof message, "MIRRA_DECODER_HOOK_READY pid=%d version=1", getpid()); record(message);
+    // Calls from this image bypass the interpose table, so this finds the real function.
+    int found = dlsym(RTLD_DEFAULT, "VCPDecompressionSessionCreate") != NULL;
+    if (!found) hookUnusable = YES;
+    // The wire "version" stays 1 because the host-side parsers require it; hook_version is new.
+    char message[128]; snprintf(message, sizeof message,
+        "MIRRA_DECODER_HOOK_READY pid=%d version=1 hook_version=2 original=%d", getpid(), found);
+    record(message);
 }
 __attribute__((used, section("__DATA,__interpose"))) static const struct {
     const void *replacement, *original;
