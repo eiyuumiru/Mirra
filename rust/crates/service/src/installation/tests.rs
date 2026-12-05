@@ -117,7 +117,7 @@ fn registered_job(f: &Fixture) {
 #[test]
 fn constants_match_the_python_service() {
     assert_eq!((LABEL, SUPPORT_REVISION, CERTIFICATE_LOCK_REVISION, BRIDGE_UPDATE_REVISION, CLI_SUPPORT_REVISION, PACKAGE_SCHEMA),
-        ("local.mirra.agent", 54, 45, 47, 40, 5));
+        ("local.mirra.agent", 55, 45, 47, 40, 5));
     assert_eq!(PACKAGE_ADAPTERS.to_vec(), [&ADAPTERS[..], &DECODER_ADAPTERS[..]].concat());
 }
 
@@ -165,8 +165,8 @@ fn unknown_contracts_and_paths_are_rejected() {
 #[test]
 fn legacy_packages_need_an_update() {
     assert!(needs_update(json!({"schema_version": 4}).as_object().unwrap()).unwrap());
-    assert!(needs_update(json!({"schema_version": 5, "support_revision": 53}).as_object().unwrap()).unwrap());
-    assert!(!needs_update(json!({"schema_version": 5, "support_revision": 54}).as_object().unwrap()).unwrap());
+    assert!(needs_update(json!({"schema_version": 5, "support_revision": 54}).as_object().unwrap()).unwrap());
+    assert!(!needs_update(json!({"schema_version": 5, "support_revision": 55}).as_object().unwrap()).unwrap());
     assert!(needs_update(json!({"schema_version": "5"}).as_object().unwrap()).is_err());
 }
 
