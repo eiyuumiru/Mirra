@@ -11,6 +11,8 @@ use mirra_core::{pyjson, sys};
 use serde_json::{json, Value};
 
 use crate::cli::{self, Token};
+use crate::installation::NativeService;
+use crate::preflight;
 use crate::signals::StopSignals;
 use crate::util::{self, py_str, truncate_chars};
 
@@ -57,9 +59,17 @@ pub(crate) fn rejected_adapter(value: &Value) -> Option<&str> {
 
 /// `project(raw, verbose)`: one viewer entry for an ndjson log record.
 pub fn project(raw: &[u8], verbose: bool) -> Option<Value> {
+    project_with(raw, verbose, |_| {})
+}
+
+fn project_with(raw: &[u8], verbose: bool, platform_rejection: impl FnOnce(&str)) -> Option<Value> {
     let value: Value = serde_json::from_slice(raw).ok()?;
     if value["processID"] == 0 || value["subsystem"] == "com.apple.MobileFileIntegrity" {
-        return rejected_adapter(&value).map(|_| notice("Apple Mirroring", "error",
+        let path = rejected_adapter(&value)?;
+        if value["eventMessage"].as_str()?.contains("mapping process is a platform binary, but mapped file is not") {
+            platform_rejection(path);
+        }
+        return Some(notice("Apple Mirroring", "error",
             "Library Validation rejected a Mirra library in iPhone Mirroring. Check Mac compatibility."));
     }
     let value = value.as_object()?;
@@ -228,8 +238,13 @@ pub fn logstream_main(args: Vec<String>) -> i32 {
                 while let Some(index) = source.2.iter().position(|b| *b == b'\n') {
                     let line: Vec<u8> = source.2.drain(..=index).collect();
                     let line = &line[..line.len() - 1];
-                    let item = if kind == "stdout" { project(line, verbose) }
-                        else { Some(notice("System log", "error", &redact_bytes(line))) };
+                    let item = if kind == "stdout" {
+                        project_with(line, verbose, |path| {
+                            preflight::record_platform_rejection(&NativeService::new(), path);
+                        })
+                    } else {
+                        Some(notice("System log", "error", &redact_bytes(line)))
+                    };
                     items.extend(item);
                 }
                 if source.2.len() > 262144 {
@@ -273,6 +288,47 @@ pub fn logstream_main(args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_live_platform_failures_reach_the_current_support_run() {
+        use crate::installation::ServiceHooks;
+        use mirra_core::state::write_state;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = mirra_core::paths::resolve(temp.path());
+        let mut hooks = ServiceHooks::system(&home);
+        hooks.birth = Arc::new(|pid| Ok(Some((pid, sys::getuid(), 123, 0))));
+        let service = NativeService::with_home(None, &home, hooks);
+        let run = service.package.join("runtime/native-20261208-070501");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_state(&run.join("media.dylib"), &json!("fixture")).unwrap();
+        let state = json!({"directory": run, "phase": "running", "supervisor_birth": [42, sys::getuid(), 123, 0]});
+        let path = "~/Library/Application Support/Mirra/current/runtime/native-20261208-070501/media.dylib";
+        let reason = "mapping process is a platform binary, but mapped file is not";
+        let line = json!({"processID": 0, "subsystem": "com.apple.MobileFileIntegrity",
+            "category": "library_validation_failure", "eventMessage":
+                format!("Library Validation failed: Rejecting '{path}' for process 'iPhone Mirroring', reason: {reason}")})
+            .to_string();
+        let capture = |line: &str| {
+            let entry = project_with(line.as_bytes(), false, |path| preflight::record_platform_rejection(&service, path));
+            assert!(!entry.unwrap().to_string().contains("native-"));
+        };
+        let mut stale = state.clone();
+        stale["supervisor_birth"][2] = json!(122);
+        write_state(&service.state, &stale).unwrap();
+        capture(&line);
+        write_state(&service.state, &state).unwrap();
+        capture(&line.replace(reason, "other failure"));
+        capture(&line.replace("070501", "070500"));
+        capture(&line.replace("~/Library", "/Users/another/Library"));
+        assert!(!preflight::recorded_rejection(&run));
+        capture(&line);
+        assert!(preflight::recorded_rejection(&run));
+        assert!(!preflight::recorded_rejection(&run.with_file_name("native-20261208-070502")));
+    }
 
     #[test]
     fn awdl_type_error_omits_the_daemon_payload_even_in_verbose_mode() {

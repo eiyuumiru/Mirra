@@ -53,10 +53,12 @@ requires the media adapter to load before the first Wi-Fi reservation.
 That host configuration is unsupported. The reporter also observed loss of
 DRM playback with system-wide AMFI changes. Keep AMFI enabled.
 
-Check Mirra's logs for a Library Validation rejection. Connect checks the
-last two minutes of available kernel logs for the current support session
-and pauses a repeat launch on a matching rejection. A first launch or a
-launch from Finder can still crash. Missing or redacted logs are inconclusive.
+When Mirra sees the kernel reject a current adapter because iPhone Mirroring
+is a platform binary, it records the failure for that support session.
+The next status refresh shows **macOS blocked Mirroring support**. Connect
+also checks the last two minutes of available kernel logs in case Mirra
+missed the live event. A first launch or a launch from Finder can still
+crash. Missing or redacted logs are inconclusive.
 Keep the existing pairing and include the macOS build, Wi-Fi patch version
 and rejection message in the issue, with private paths removed.
 

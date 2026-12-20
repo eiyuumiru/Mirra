@@ -39,6 +39,7 @@ struct InterfaceChecks {
         var commands: [String] = []
         var requests: [SetupRequest] = []
         var preflightReady = false
+        var updatedReport = expired
         var launchCount = 0
         let result = SupportClient(control: { action, _ in
             commands.append(action)
@@ -50,7 +51,7 @@ struct InterfaceChecks {
                                     message: renewalSucceeded ? "A valid bridge certificate is available"
                                                               : "The certificate is still expired")
             case "preflight":
-                return ControlReply(ok: true, report: ready, preflight: .init(
+                return ControlReply(ok: true, report: currentReport, preflight: .init(
                     state: preflightReady ? "ready" : "blocked", title: "Bridge", message: "Check the bridge"))
             default:
                 fatalError("Unexpected service action: \(action)")
@@ -62,7 +63,7 @@ struct InterfaceChecks {
             case "status": return SetupReply(ok: true, setup: SetupStatus(phase: .new))
             case "update-bridge":
                 require(environment?["MIRRA_ASKPASS_SOCKET"] != nil, "Bridge update lost the private password channel")
-                return SetupReply(ok: true, setup: SetupStatus(supportReport: expired, message: "Bridge updated"))
+                return SetupReply(ok: true, setup: SetupStatus(supportReport: updatedReport, message: "Bridge updated"))
             case "devices":
                 return SetupReply(ok: true, setup: SetupStatus(devices: [USBDevice(serial: "test123",
                     productType: "iPhone10,5", title: "Test iPhone")]))
@@ -117,12 +118,42 @@ struct InterfaceChecks {
         require(launchCount == 0, "Finishing setup opened iPhone Mirroring")
         require(requests.last?.id == "paired", "Activation lost the verified profile identifier")
 
+        currentReport = ready
         await model.performPrimaryAction()
         require(launchCount == 0 && model.notice != nil, "Preflight failure opened iPhone Mirroring")
         model.notice = nil
         preflightReady = true
         await model.performPrimaryAction()
         require(launchCount == 1, "Successful preflight did not open iPhone Mirroring")
+
+        currentReport = SupportReport(state: "adapter_rejected", title: "macOS blocked Mirroring support",
+                                      detail: "Library Validation rejected a Mirra library",
+                                      actions: ["refresh", "stop", "guide"])
+        await model.refresh()
+        require(model.report == currentReport && model.primaryAction == .refresh,
+                "A platform rejection should replace Connect with Check Again")
+        await model.performPrimaryAction()
+        require(commands.last == "status" && launchCount == 1, "Check Again reopened iPhone Mirroring")
+        let rejected = currentReport
+        currentReport.actions.append("update_bridge")
+        currentReport.bridgeUpdateDetail = outdated.detail
+        await model.refresh()
+        require(model.primaryAction == .updateBridge, "A rejected adapter hid the available bridge update")
+        updatedReport = ready
+        currentReport = rejected
+        preflightReady = false
+        await model.performPrimaryAction()
+        require(commands.suffix(2) == ["update-bridge", "preflight"] && launchCount == 1,
+                "Bridge update should check the Mac without launching Mirroring")
+        require(model.report == rejected && model.primaryAction == .refresh,
+                "A successful bridge update cleared the Mac launch restriction")
+        updatedReport = expired
+        preflightReady = true
+        model.notice = nil
+        currentReport = ready
+        await model.refresh()
+        require(model.primaryAction == .connect && launchCount == 1,
+                "A new ready session should restore Connect without opening iPhone Mirroring")
 
         model.choose(.existing)
         model.transport = .usb

@@ -338,7 +338,8 @@ fn observe_installed(service: &dyn SupportService, probes: &Probes, timeout: Dur
     let relaunch = ready == Some(&Value::Bool(true))
         && mirroring_needs_relaunch(probes, &configuration, &run, &backend, &children)?;
     let rejected = ready == Some(&Value::Bool(true)) && !relaunch
-        && probes.adapter_rejected.is_some_and(|check| check(&run));
+        && (crate::preflight::recorded_rejection(&run)
+            || probes.adapter_rejected.is_some_and(|check| check(&run)));
     let after = service.status()?;
     let current = read_private(&run.join("backend-status.json"))?;
     if before != after || backend != current || !util::alive(&probes.birth, &birth)? || !truthy(after.get("backend_ready")) {
@@ -374,21 +375,22 @@ fn observe_installed(service: &dyn SupportService, probes: &Probes, timeout: Dur
             "Support has reconnected. Quit Apple’s iPhone Mirroring with Command-Q to close the previous session, then refresh Mirra and choose Connect to start a fresh one.",
             &["refresh", "stop"], t));
     }
-    if rejected {
-        return Ok(report("adapter_rejected", "macOS blocked Mirroring support",
-            "Library Validation recently rejected a Mirra library in iPhone Mirroring. Opening it again may cause a crash. Check the Mac’s compatibility in the setup guide. Keep your bridge pairing.",
-            &["refresh", "stop", "guide"], t));
-    }
-    let mut ready = report("ready", "Bridge is ready",
-        "Choose Connect to find your iPhone in Apple’s iPhone Mirroring. Keep it locked and nearby, with Wi-Fi and Bluetooth on. The bridge is available; the iPhone connection is not yet confirmed.",
-        &["open_mirroring", "refresh", "stop"], t);
+    let mut status = if rejected {
+        report("adapter_rejected", "macOS blocked Mirroring support",
+            "Library Validation rejected a Mirra library in iPhone Mirroring. Opening it again may cause a crash. Check Mac compatibility in the setup guide before restarting support. Keep your bridge pairing.",
+            &["refresh", "stop", "guide"], t)
+    } else {
+        report("ready", "Bridge is ready",
+            "Choose Connect to find your iPhone in Apple’s iPhone Mirroring. Keep it locked and nearby, with Wi-Fi and Bluetooth on. The bridge is available; the iPhone connection is not yet confirmed.",
+            &["open_mirroring", "refresh", "stop"], t)
+    };
     if let Some(update) = update {
-        ready["bridge_update_detail"] = update["detail"].clone();
+        status["bridge_update_detail"] = update["detail"].clone();
         if update["actions"].as_array().is_some_and(|a| a.contains(&Value::from("update_bridge"))) {
-            ready["actions"].as_array_mut().unwrap().push(Value::from("update_bridge"));
+            status["actions"].as_array_mut().unwrap().push(Value::from("update_bridge"));
         }
     }
-    Ok(ready)
+    Ok(status)
 }
 
 #[cfg(test)]

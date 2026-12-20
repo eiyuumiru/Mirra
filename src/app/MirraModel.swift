@@ -171,7 +171,12 @@ final class MirraModel: ObservableObject {
         }
         do {
             let reply = try await client.setup("update-bridge", SetupRequest(), authorization.environment)
-            if let updated = reply.setup.supportReport { report = updated }
+            if report.state == "adapter_rejected", reply.setup.supportReport?.state == "ready" {
+                // The setup helper checks the phone. Only native preflight checks the Mac's launch restriction.
+                if let checked = try? await client.control("preflight", nil) { report = checked.report }
+            } else if let updated = reply.setup.supportReport {
+                report = updated
+            }
             if reply.ok {
                 notice = Notice(title: "Bridge Update", message: reply.setup.message ?? report.detail)
             } else {

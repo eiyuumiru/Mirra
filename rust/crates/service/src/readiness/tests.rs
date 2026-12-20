@@ -214,6 +214,41 @@ fn rejection_in_the_live_run_blocks_connect_without_exposing_the_path() {
 }
 
 #[test]
+fn rejected_adapter_keeps_bridge_updates_subject_to_saved_access() {
+    for saved_access in [false, true] {
+        let mut f = Fixture::new();
+        write_state(&f.run.join("platform-rejection.json"), &json!({"platform_rejected": true})).unwrap();
+        f.probes.bridge_update = Arc::new(move |_, _| {
+            let actions = if saved_access { &["update_bridge", "refresh"] } else { &["refresh", "guide"] };
+            Ok(Some(report("bridge_update_available", "Bridge update available", "Update details", actions, None)))
+        });
+        let server = f.reply(json!({"ready": true}), None);
+        let result = crate::preflight::check(&|| f.observe());
+        server.join().unwrap();
+        assert_eq!(result["state"], "blocked");
+        let report = &result["report"];
+        assert_eq!(report["state"], "adapter_rejected");
+        assert_eq!(report["bridge_update_detail"], "Update details");
+        let actions = report["actions"].as_array().unwrap();
+        assert_eq!(actions.contains(&json!("update_bridge")), saved_access);
+        assert!(!actions.contains(&json!("open_mirroring")));
+    }
+}
+
+#[test]
+fn status_reports_live_platform_rejection_before_a_second_connect() {
+    for (mode, expected) in [(0o600, "adapter_rejected"), (0o644, "ready")] {
+        let f = Fixture::new();
+        let path = f.run.join("platform-rejection.json");
+        write_state(&path, &json!({"platform_rejected": true})).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let server = f.reply(json!({"ready": true}), None);
+        assert_eq!(f.observe()["state"], expected);
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn recovery_blocks_an_app_that_predates_the_replacement_sharingd() {
     let mut f = Fixture::new();
     f.recovered_backend(apps(Some((60, 110, 1))));

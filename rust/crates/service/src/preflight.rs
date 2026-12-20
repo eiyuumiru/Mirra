@@ -1,11 +1,50 @@
 //! Check the configured bridge and host before opening Apple's Mirroring app.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use mirra_core::activity;
+use mirra_core::{activity, retention, sys};
+use mirra_core::state::write_state;
 use mirra_core::subprocess::{run, RunOptions};
 use serde_json::{json, Value};
 
+use crate::installation::NativeService;
 use crate::{logstream, util};
+
+const REJECTION: &str = "platform-rejection.json";
+
+fn adapter_path(home: &Path, path: &str) -> PathBuf {
+    match Path::new(path).strip_prefix("~") {
+        Ok(relative) => home.join(relative),
+        Err(_) => PathBuf::from(path),
+    }
+}
+
+/// The live log reader can observe a rejection that never reaches the log
+/// archive. Only write a fixed diagnostic inside this user's active run.
+pub(crate) fn record_platform_rejection(service: &NativeService, path: &str) {
+    if util::private_file(&service.state).is_err() { return; }
+    let Ok(state) = util::read_json(&service.state) else { return };
+    let Some(directory) = state["directory"].as_str().map(Path::new) else { return };
+    let Some(name) = directory.file_name().and_then(|s| s.to_str()) else { return };
+    let adapter = adapter_path(&service.home, path);
+    if state["phase"] != "running"
+        || !retention::pattern("native").is_some_and(|pattern| pattern.is_match(name))
+        || directory.parent() != Some(service.package.join("runtime").as_path())
+        || adapter.parent() != Some(directory)
+        || mirra_core::paths::resolve(directory) != directory
+        || !sys::lstat(directory).is_ok_and(|info| sys::private_owned(&info, true))
+        || util::private_file(&adapter).is_err()
+        || !util::alive(&service.hooks.birth, &state["supervisor_birth"]).unwrap_or(false) {
+        return;
+    }
+    // An unavailable diagnostic must not interrupt log capture.
+    let _ = write_state(&directory.join(REJECTION), &json!({"platform_rejected": true}));
+}
+
+pub(crate) fn recorded_rejection(directory: &Path) -> bool {
+    let path = directory.join(REJECTION);
+    util::private_file(&path).is_ok()
+        && util::read_json(&path).is_ok_and(|value| value["platform_rejected"] == true)
+}
 
 /// A previous failure only describes the exact staged libraries of that run.
 /// Never send raw kernel output through the activity logger.
@@ -20,12 +59,7 @@ fn rejected_in(output: &[u8], directory: &Path) -> bool {
     output.split(|b| *b == b'\n').any(|line| {
         let Ok(value) = serde_json::from_slice::<Value>(line) else { return false };
         let Some(path) = logstream::rejected_adapter(&value) else { return false };
-        let path = Path::new(path);
-        let expanded = match path.strip_prefix("~") {
-            Ok(relative) => util::home().join(relative),
-            Err(_) => path.to_owned(),
-        };
-        expanded.parent() == Some(directory)
+        adapter_path(&util::home(), path).parent() == Some(directory)
     })
 }
 
