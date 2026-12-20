@@ -66,18 +66,44 @@ the [wrapper source](../src/oclp/Shims/WiFiPeerToPeer/Main.m) defines the servic
 as an `NSString *const` containing `RemoteScreen`. This change takes effect when
 the wireless payload is rebuilt and deployed through OCLP.
 
-In the wrapper build, copy the file to `Shims/WiFiPeerToPeer/Main.m` under
-the shim directory layout used by [Moraea Stubber](https://github.com/moraea/moraea-common/blob/1d57d082f55bf5fdab8736b4eb48a08aad58a51f/Tools/Stubber.m#L380-L407).
-If that file exists, merge the contents. Keep the literal `// nostub` line in
-the scanned directory so Stubber skips generating the function. Preserve the
-re-export of `WiFiPeerToPeerOld.dylib`. Check the rebuilt wrapper with `nm -m`
-and verify that `_AWDLTrafficRegistrationServiceRemoteScreen` is in a constant
-data section.
+Use a trusted, clean checkout of PatcherSupportPkg. The example uses
+[2.0.10](https://github.com/dortania/PatcherSupportPkg/tree/694592c8eb8c9a41679debd84ceeaefd948c8d6b)
+as a sibling of Mirra. From Mirra on Intel macOS with Xcode tools,
+choose a new output directory and run both commands with the same toolchain.
+
+```sh
+python3 src/oclp/build.py ../PatcherSupportPkg/Universal-Binaries build/oclp/Universal-Binaries
+python3 tests/checkoclp.py ../PatcherSupportPkg/Universal-Binaries build/oclp/Universal-Binaries
+```
+
+The builder looks for the daemon and frameworks shipped together by
+[Modern Wireless](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/24e489515bb67e24e31e916705de12158afdce92/opencore_legacy_patcher/sys_patch/patchsets/hardware/networking/modern_wireless.py#L96-L115).
+It selects function stubs where the original library owns both the reservation
+and configuration classes. Legacy wrappers that define the reservation themselves
+and wrappers already exporting the string are skipped. A single complete
+affected variant is sufficient.
+
+For each selected variant the builder verifies signatures, compares RemoteScreen
+with a locally compiled zero stub and derives the exports, methods, ivars and
+library versions from the wrapper. It builds for Mirra's shared Intel deployment
+target and signs the result ad hoc. Changes to unrelated instructions, method
+encodings, field layouts, imports, exports or re-exports abort the entire copy.
+A different compiler may emit different instructions and fail this check.
+
+The offline test compares each selected wireless set with a fresh build.
+It loads each wrapper and its original libraries in a sandboxed consumer,
+checks the class owners and round-trips both RemoteScreen and AirPlay through
+the reservation and secure coding APIs. It stops before enabling traffic.
+Testing the system loader, live Wi-Fi and Mirroring requires a patched Mac.
+
+When using the original [Moraea Stubber](https://github.com/moraea/moraea-common/blob/1d57d082f55bf5fdab8736b4eb48a08aad58a51f/Tools/Stubber.m#L380-L407)
+build inputs, merge the shim into `Shims/WiFiPeerToPeer/Main.m`. Keep
+the literal `// nostub` line in the scanned directory so Stubber skips the
+function.
 
 `make awdl-service` links the shim to a fixture for the old library. It tests
 reservation and identifier decoding before calling Mirra's repair and checks
-that the repair skips both initializers. A live test on the affected Mac is
-still needed to verify the rest of the Mirroring session.
+that the repair skips both initializers.
 
 ## AWDL reservation type errors
 
