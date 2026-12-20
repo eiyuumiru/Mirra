@@ -488,6 +488,20 @@ fn startup_states_do_not_query_the_backend() {
 }
 
 #[test]
+fn released_bridge_can_upgrade_with_saved_access_without_downgrading_newer_devices() {
+    let f = Fixture::new();
+    let config = load_config(Some(&f.service.package.join("config.json")), &f.probes.config_root).unwrap();
+    for path in [&config.user_file, &config.identity_file, &config.known_hosts_file] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "fixture").unwrap();
+    }
+    let released = update_report(&config, Some(2)).unwrap(); // v0.2.1
+    assert_eq!(released["actions"], json!(["update_bridge", "refresh"]));
+    assert!(update_report(&config, Some(BRIDGE_REVISION)).is_none());
+    assert!(update_report(&config, Some(BRIDGE_REVISION + 1)).is_none());
+}
+
+#[test]
 fn outdated_bridge_takes_precedence_until_backend_is_ready() {
     let mut f = Fixture::new();
     f.probes.bridge_update = Arc::new(|config, _| Ok(update_report(config, Some(0))));

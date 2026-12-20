@@ -22,7 +22,7 @@ from state import write_state
 from macho import require_ios_endpoint
 from keystore import bridge_capabilities, verify_attested_key
 from bridgepaths import (ENVIRONMENT_SCRIPT, ROOTHIDE_CODE_ROOT, ROOTHIDE_ENTITLEMENTS, ROOTLESS_DEPLOYMENT_ROOT,
-                         helper_command)
+                         SERVICE_DIRECTORY, helper_command)
 import activity
 
 
@@ -254,7 +254,6 @@ fi
 
 
 SERVICE_LABEL = 'com.mirra.bridge'
-SERVICE_DIRECTORY = '/var/mobile/Library/Mirra/Service'
 SETTINGS_DOMAIN = 'com.mirra.bridge'
 SERVICE_PATH = '/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin'
 
@@ -467,6 +466,11 @@ printf '{{"settings_entry":%s}}\\n' "$settings"
                    'settings_entry': reply.get('settings_entry') is True}
 
 
+def keystore_ready(report):
+    return (isinstance(report, dict) and report.get('required_symbols_available') is True
+            and report.get('missing_symbols', []) == [] and not report.get('error'))
+
+
 def wait_for_service(config, token, seconds=25):
     deadline = time.monotonic() + seconds
     while True:
@@ -628,7 +632,7 @@ def _deploy(config, input_config, output, journal, binary, remote_root, remote_d
     remote(config, ['chmod', '700', remote_binary])
     # One SSH launch checks signing and private APIs before anything is installed.
     capabilities = json.loads(remote_helper(config, [remote_binary, '--capabilities']))
-    if capabilities.get('required_symbols_available') is not True:
+    if not keystore_ready(capabilities):
         raise RuntimeError('The backend lacks required keystore operations')
     # launchd runs the service outside RootHide's virtual root: give it the real path.
     service_binary = remote(config, ['jbroot', remote_binary]).decode().strip() if roothide else remote_binary
@@ -640,7 +644,9 @@ def _deploy(config, input_config, output, journal, binary, remote_root, remote_d
     deployed = replace(config, source=output, remote_endpoint=service_binary,
         remote_certificate=service['service_directory'] + '/certificate.der',
         certificate_file=output.parent / 'certificate.der', token_file=output.parent / 'token', path_mode='native')
-    wait_for_service(deployed, token)
+    if not keystore_ready(wait_for_service(deployed, token)):
+        raise RemoteSetupError('The installed bridge lacks required keystore operations',
+                               'required_keystore_symbols_unavailable')
     data, certificate_issued = certificate_from_service(deployed, token, issue, issue_if_missing)
     digest = hashlib.sha256(data).hexdigest()
     report = {'profile': str(output), 'remote_directory': remote_directory, 'remote_endpoint': service_binary,

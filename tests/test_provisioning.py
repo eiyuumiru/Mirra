@@ -173,7 +173,8 @@ class CertificateFlowTests(unittest.TestCase):
         self.token = 'A' * 24
         self.roothide_root = '/private/var/containers/Bundle/Application/fixture-root'
 
-    def attempt(self, cached_error=None, ltk=None, path_mode='native', rootless=False, helper_error=None, key_reply=None, **options):
+    def attempt(self, cached_error=None, ltk=None, path_mode='native', rootless=False,
+                helper_error=None, key_reply=None, available=True, **options):
         calls = []
         inputs = []
         api_calls = []
@@ -199,7 +200,7 @@ class CertificateFlowTests(unittest.TestCase):
             self.assertEqual(config.path_mode, 'native')
             self.assertEqual(config.remote_certificate, SERVICE_DIRECTORY + '/certificate.der')
             if (method, path) == ('GET', '/v1/status'):
-                return 200, {'service': 'mirra-bridge'}
+                return 200, {'service': 'mirra-bridge', 'required_symbols_available': available}
             self.assertEqual((method, path), ('POST', '/v1/certificate'))
             if not payload['issue'] and cached_error:
                 return 503, {'error': cached_error.code or 'certificate_unavailable',
@@ -252,6 +253,13 @@ class CertificateFlowTests(unittest.TestCase):
         self.assertFalse((self.root / 'certificate.der').exists())
         self.assertFalse((self.root / 'token').exists())
         self.assertEqual(self.certificate_requests, [{'issue': False}])
+
+    def test_installed_service_missing_symbols_stops_before_certificate_and_publication(self):
+        with self.assertRaises(RemoteSetupError) as failure:
+            self.attempt(available=False)
+        self.assertEqual(failure.exception.code, 'required_keystore_symbols_unavailable')
+        self.assertFalse((self.root / 'ready.json').exists())
+        self.assertFalse((self.root / 'certificate.der').exists())
 
     def test_rootless_deployment_persists_bootstrap_paths_through_signing_and_launch(self):
         result = self.attempt(rootless=True)

@@ -29,7 +29,7 @@ use crate::pyutil::{self, is_printable, is_space, strip};
 use crate::usbmux;
 
 pub const DEFAULT_PORT: u16 = 47820;
-pub const BRIDGE_REVISION: i64 = 2;
+pub const BRIDGE_REVISION: i64 = 3;
 pub const TOKEN_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const TOKEN_LENGTH: usize = 24;
 pub const PSK_IDENTITY: &str = "mirra-bridge-v1";

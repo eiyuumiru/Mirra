@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from bridgepaths import ENVIRONMENT_SCRIPT, helper_command
+from bridgepaths import ENVIRONMENT_SCRIPT, SERVICE_DIRECTORY, helper_command
 from provisioning import RemoteSetupError, remote_helper
 
 
@@ -118,6 +118,18 @@ os.execve('/bin/sh', ['/bin/sh', *args], os.environ)
                   if line.startswith('MIRRA_HELPER ')]
         self.assertEqual(events[-1], {'stage': 'capabilities', 'event': 'exit', 'exit_status': 0})
         self.assertFalse((self.root / 'unwanted').exists())
+
+    def test_capability_index_preserves_legacy_arguments_and_native_directory(self):
+        virtual, physical = self.helper(
+            'import json,os,sys\nprint(json.dumps([sys.argv, os.environ.get("MIRRA_SERVICE_DIRECTORY")]))\n')
+        for mode, binary in [('roothide', virtual), ('native', str(physical))]:
+            with self.subTest(mode=mode):
+                command = helper_command([binary, '--capabilities'], mode, observed=True)
+                if mode == 'native':
+                    command[0] = '/bin/sh'  # Bypass the fixture's RootHide exec translation.
+                reply = self.run_command(command)
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                self.assertEqual(json.loads(reply.stdout), [[str(physical), '--capabilities'], SERVICE_DIRECTORY])
 
     def test_native_executable_path_is_not_translated_twice_by_bootstrap(self):
         virtual, _ = self.helper('print("ready")\n')

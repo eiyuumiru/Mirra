@@ -14,7 +14,7 @@ from bridgeclient import (BRIDGE_REVISION, BridgeError, bridge_revision, has_ssh
 from bridgepaths import ROOTHIDE_CODE_ROOT, ROOTHIDE_ENTITLEMENTS
 from macho import require_ios_endpoint
 from provisioning import (RootAccess, RemoteSetupError, SERVICE_DIRECTORY, SERVICE_LABEL, SERVICE_PATH,
-                          bridge_environment, remote, remote_helper, signing_tool, wait_for_service)
+                          bridge_environment, keystore_ready, remote, remote_helper, signing_tool, wait_for_service)
 
 
 def jbroot_path(config, path):
@@ -35,6 +35,9 @@ def confirm_revision(config, token, seconds=30):
                 raise
         else:
             if status == 200 and bridge_revision(reply) == BRIDGE_REVISION:
+                if not keystore_ready(reply):
+                    raise RemoteSetupError('The restarted bridge lacks required keystore operations',
+                                           'bridge_update_unverified')
                 return
         time.sleep(min(1, remaining))
     raise RemoteSetupError('New bridge did not report its revision', 'bridge_update_unverified')
@@ -101,8 +104,7 @@ restart() {{
         remote(config, [signer, '-S' + str(entitlements), str(candidate)])
         remote(config, ['chmod', '700', str(candidate)])
         capabilities = json.loads(remote_helper(config, [str(candidate), '--capabilities']))
-        if (capabilities.get('bridge_revision') != BRIDGE_REVISION
-                or capabilities.get('required_symbols_available') is not True):
+        if not keystore_ready(capabilities) or capabilities.get('bridge_revision') != BRIDGE_REVISION:
             raise RemoteSetupError('The staged bridge failed its compatibility check', 'bridge_update_unverified')
         try:
             access.run(f'''set -e

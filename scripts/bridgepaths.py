@@ -1,5 +1,8 @@
 """Launch native helpers from the bridge's actual filesystem namespace."""
 
+from shlex import quote
+
+SERVICE_DIRECTORY = '/var/mobile/Library/Mirra/Service'
 ROOTHIDE_CODE_ROOT = '/usr/local/libexec/Mirra'
 ROOTLESS_DEPLOYMENT_ROOT = '/var/jb/var/mobile/MirraCache'
 ROOTHIDE_ENTITLEMENTS = (
@@ -78,6 +81,10 @@ command -v jbroot >/dev/null 2>&1 || mirra_path_error
         else:
             script.append(f'{name}=${position}\n')
     invocation = ' '.join('"$mirra_arg' + str(index + 1) + '"' for index in range(len(arguments)))
+    if observed and stage == 'capabilities':
+        # Keep legacy argv intact. The helper runs in launchd's native
+        # namespace, even when the staging shell uses RootHide paths.
+        script.append(f'export MIRRA_SERVICE_DIRECTORY={quote(SERVICE_DIRECTORY)}\n')
     if observed:
         script.append(f'''printf 'MIRRA_HELPER {{"stage":"{stage}","event":"launch"}}\\n' >&2
 {invocation}
