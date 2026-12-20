@@ -1,4 +1,4 @@
-//! Select the verified decoder route and own it for native support's
+//! Select the compatible decoder route and own it for native support's
 //! lifetime (port of `scripts/decoder.py`). State is saved to
 //! `<run>/decoder-route.json` with the Python keys; the restoration guardian
 //! runs as `<current_exe> __decoder-guardian <stage> <lock-fd>`.
@@ -22,14 +22,6 @@ use serde_json::{json, Map, Value};
 
 use crate::decoder_route::{self as route, DecoderJob, DecoderUnloadError, JobHooks, RouteError, RoutePaths};
 use crate::util::{self, BirthProbe};
-
-/// Intel builds verified on a real stream. This only marks a host as verified;
-/// compatibility is decided from the actual binaries (see [`binary_profile`]).
-pub const INSPECTED_BUILDS: [&str; 2] = ["25G332", "25G342"];
-pub const INSPECTED_BUILD: &str = INSPECTED_BUILDS[0];
-/// `(build, AVConference uuid, VideoProcessing uuid)` verified on a real stream.
-pub const VERIFIED_BINARIES: &[(&str, &str, &str)] =
-    &[("25G342", "CDB25780-AFAA-326D-A5C9-B8628DF915C4", "3EE0D5DE-F382-3E55-B793-03DCA33EB76E")];
 
 const AVCONFERENCE: &str = "/System/Library/PrivateFrameworks/AVConference.framework/AVConference";
 const VIDEOPROCESSING: &str = "/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing";
@@ -99,22 +91,16 @@ pub fn host_profile() -> Result<Map<String, Value>> {
 }
 
 /// Select by the actual AVConference/VideoProcessing ABI; `auto` filters the
-/// actual stream in the hook. Known builds/binaries only mark it verified.
+/// actual stream in the hook.
 pub fn select_route(mode: &str, host: &Map<String, Value>) -> Result<Map<String, Value>> {
     if !matches!(mode, "auto" | "normal" | "no_fls") {
         return Err(Error::value("Unknown decoder route setting"));
     }
-    let text = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
     let x86 = host.get("architecture").and_then(Value::as_str) == Some("x86_64");
-    let known = text(host, "build").is_some_and(|b| INSPECTED_BUILDS.contains(&b.as_str()));
-    let binaries = host.get("binaries").and_then(Value::as_object);
-    let flag = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_bool) == Some(true);
-    let compatible = match binaries {
-        Some(b) => x86 && flag(b, "imports_create") && flag(b, "exports_create"),
-        None => x86 && known,
-    };
-    let pair = binaries.and_then(|b| Some((text(b, "avconference_uuid")?, text(b, "videoprocessing_uuid")?)));
-    let verified = known || pair.is_some_and(|(a, v)| VERIFIED_BINARIES.iter().any(|e| e.1 == a && e.2 == v));
+    let compatible = x86 && host.get("binaries").and_then(Value::as_object).is_some_and(|binaries| {
+        binaries.get("imports_create") == Some(&Value::Bool(true))
+            && binaries.get("exports_create") == Some(&Value::Bool(true))
+    });
     let enabled = mode == "no_fls" || (mode == "auto" && compatible);
     if enabled && !compatible {
         return Err(Error::runtime(if x86 {
@@ -125,16 +111,14 @@ pub fn select_route(mode: &str, host: &Map<String, Value>) -> Result<Map<String,
     }
     let reason = if mode != "auto" {
         "explicit decoder route"
-    } else if enabled && verified {
-        "automatic Display P3/FLS compatibility"
     } else if enabled {
         "automatic Display P3/FLS compatibility (unverified binaries; hook validates arguments)"
-    } else if x86 && binaries.is_some() {
-        "normal decoder: AVConference does not import VCPDecompressionSessionCreate from VideoProcessing"
+    } else if x86 {
+        "normal decoder: AVConference import from VideoProcessing could not be confirmed"
     } else {
         "normal decoder for this host"
     };
-    let verification = if !compatible { "incompatible" } else if verified { "verified" } else { "unverified" };
+    let verification = if compatible { "unverified" } else { "incompatible" };
     let mut value = Map::new();
     value.insert("requested".into(), Value::from(mode));
     value.insert("mode".into(), Value::from(if enabled { "no_fls" } else { "normal" }));
@@ -733,11 +717,13 @@ mod tests {
     }
 
     fn laptop() -> Map<String, Value> {
-        host("MacBookPro16,2", "x86_64", "25G332")
+        with_binaries("25G332", "X", "Y", true, true)
     }
 
     fn desktop() -> Map<String, Value> {
-        host("MacPro7,1", "x86_64", "25G332")
+        let mut profile = laptop();
+        profile.insert("model".into(), json!("MacPro7,1"));
+        profile
     }
 
     #[test]
@@ -746,10 +732,10 @@ mod tests {
         assert_eq!(value["enabled"], true);
         assert_eq!(value["policy"], "fls_p3");
         assert_eq!(select_route("auto", &desktop()).unwrap()["enabled"], true);
-        for h in [host("MacPro7,1", "x86_64", "different"), host("MacPro7,1", "arm64", "25G332")] {
+        for h in [host("MacPro7,1", "x86_64", "25G332"), host("MacPro7,1", "arm64", "25G332")] {
             assert_eq!(select_route("auto", &h).unwrap()["enabled"], false);
         }
-        let other = select_route("auto", &host("iMac20,1", "x86_64", "25G342")).unwrap();
+        let other = select_route("auto", &with_binaries("different", "A", "B", true, true)).unwrap();
         assert_eq!((other["enabled"].clone(), other["policy"].clone()), (json!(true), json!("fls_p3")));
         assert_eq!(select_route("no_fls", &laptop()).unwrap()["policy"], "all_h264");
         assert_eq!(select_route("normal", &desktop()).unwrap()["enabled"], false);
@@ -787,10 +773,12 @@ mod tests {
 
     #[test]
     fn binary_selection() {
-        let (a, v) = (VERIFIED_BINARIES[0].1, VERIFIED_BINARIES[0].2);
-        let verified = select_route("auto", &with_binaries("25G999", a, v, true, true)).unwrap();
-        assert_eq!((verified["enabled"].clone(), verified["verification"].clone()), (json!(true), json!("verified")));
-        assert_eq!(verified["reason"], "automatic Display P3/FLS compatibility");
+        let a = parse_dyld_uuid(AVC_FIXTURE).unwrap();
+        let v = parse_dyld_uuid(VP_FIXTURE).unwrap();
+        let (a, v) = (a.as_str(), v.as_str());
+        let known = select_route("auto", &with_binaries("25G342", a, v, true, true)).unwrap();
+        assert_eq!(known["enabled"], true);
+        assert_eq!(known["verification"], "unverified");
         let unverified = select_route("auto", &with_binaries("25G241", "X", "Y", true, true)).unwrap();
         assert_eq!((unverified["enabled"].clone(), unverified["verification"].clone()), (json!(true), json!("unverified")));
         assert!(unverified["reason"].as_str().unwrap().contains("unverified binaries"));
@@ -805,7 +793,7 @@ mod tests {
         let mut missing = with_binaries("25G342", a, v, true, true);
         missing.insert("binaries".into(), json!({"avconference_uuid": null, "imports_create": false, "exports_create": false}));
         assert_eq!(select_route("auto", &missing).unwrap()["enabled"], false);
-        assert_eq!(select_route("auto", &laptop()).unwrap()["verification"], "verified");
+        assert_eq!(select_route("auto", &laptop()).unwrap()["verification"], "unverified");
     }
 
     #[test]

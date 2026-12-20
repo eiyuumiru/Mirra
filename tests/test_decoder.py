@@ -17,7 +17,8 @@ from configuration import ConfigError, load_config
 from processes import process_birth
 from test_decoder_restore import FakeCtl
 
-LAPTOP = {'architecture': 'x86_64', 'build': '25G332', 'model': 'MacBookPro16,2'}
+LAPTOP = {'architecture': 'x86_64', 'build': '25G332', 'model': 'MacBookPro16,2',
+          'binaries': {'imports_create': True, 'exports_create': True}}
 DESKTOP = dict(LAPTOP, model='MacPro7,1')
 
 
@@ -38,7 +39,8 @@ VP_FIXTURE = """/x/VideoProcessing [x86_64]:
 """
 
 
-def binaries_host(build='25G342', avc=decoder.VERIFIED_BINARIES[0][1], vp=decoder.VERIFIED_BINARIES[0][2],
+def binaries_host(build='25G342', avc=decoder.parse_dyld_uuid(AVC_FIXTURE),
+                  vp=decoder.parse_dyld_uuid(VP_FIXTURE),
                   imports=True, exports=True, **extra):
     return dict(LAPTOP, build=build, binaries={'avconference_uuid': avc, 'videoprocessing_uuid': vp,
                                                 'imports_create': imports, 'exports_create': exports}, **extra)
@@ -63,11 +65,11 @@ class BinaryProfileTests(unittest.TestCase):
             self.assertEqual(decoder.binary_profile(), {'avconference_uuid': None, 'videoprocessing_uuid': None,
                                                         'imports_create': False, 'exports_create': False})
 
-    def test_verified_binaries(self):
+    def test_identical_abi_across_builds(self):
         value = decoder.select_route('auto', binaries_host(build='25G999'))
         self.assertTrue(value['enabled'])
-        self.assertEqual(value['verification'], 'verified')
-        self.assertEqual(value['reason'], 'automatic Display P3/FLS compatibility')
+        self.assertEqual(value['verification'], 'unverified')
+        self.assertEqual(value['reason'], decoder.select_route('auto', binaries_host())['reason'])
 
     def test_unverified_compatible_binaries_are_enabled(self):
         value = decoder.select_route('auto', binaries_host(build='25G241', avc='X', vp='Y'))
@@ -85,9 +87,13 @@ class BinaryProfileTests(unittest.TestCase):
             decoder.select_route('no_fls', host)
         self.assertFalse(decoder.select_route('auto', binaries_host(avc=None, imports=False, exports=False))['enabled'])
 
-    def test_arm64_is_disabled_and_legacy_host_unchanged(self):
+    def test_arm64_and_legacy_profiles_without_probes_are_disabled(self):
         self.assertFalse(decoder.select_route('auto', binaries_host(architecture='arm64'))['enabled'])
-        self.assertEqual(decoder.select_route('auto', LAPTOP)['verification'], 'verified')
+        legacy = dict(LAPTOP)
+        del legacy['binaries']
+        self.assertEqual(decoder.select_route('auto', legacy)['verification'], 'incompatible')
+        with self.assertRaises(RuntimeError):
+            decoder.select_route('no_fls', legacy)
 
 
 class ProfileTests(unittest.TestCase):
@@ -116,11 +122,11 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(value['enabled'])
         self.assertEqual(value['policy'], 'fls_p3')
 
-    def test_verified_partner_host_uses_no_fls_route(self):
+    def test_compatible_partner_host_uses_no_fls_route(self):
         self.assertTrue(decoder.select_route('auto', DESKTOP)['enabled'])
 
     def test_uninspected_abi_does_not_enable_automatically(self):
-        for host in (dict(DESKTOP, build='different'), dict(DESKTOP, architecture='arm64')):
+        for host in (dict(DESKTOP, binaries=None), dict(DESKTOP, architecture='arm64')):
             self.assertFalse(decoder.select_route('auto', host)['enabled'])
 
     def test_model_name_does_not_decide_stream_compatibility(self):
@@ -136,7 +142,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_explicit_route_rejects_uninspected_abi(self):
         with self.assertRaises(RuntimeError):
-            decoder.select_route('no_fls', dict(LAPTOP, build='uninspected'))
+            decoder.select_route('no_fls', dict(LAPTOP, binaries={}))
 
     def test_config_preserves_explicit_route_and_roothide(self):
         with tempfile.TemporaryDirectory() as temporary:

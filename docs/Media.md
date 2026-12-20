@@ -54,9 +54,8 @@ the repair in the 0.1.1 package. @OiviaDesu corrected the lookup in
 The [contributor's successful correction retest](https://github.com/eiyuumiru/Mirra/issues/3#issuecomment-6787375682)
 applies to MacBookPro10,1, OCLP 3.0.0-rc.5 and build `25G332`, with the `no_fls`
 decoder route and an iPhone8,2 bridge on `19H422`. It does not establish that an
-iMac startup failure has the same cause. Mirra chooses `no_fls` automatically
-for Intel `25G332`;
-see [Decoder compatibility](Decoder.md) for unload failure and fallback behavior.
+iMac startup failure has the same cause. Automatic selection checks the live AVConference import.
+See [Decoder compatibility](Decoder.md) for unload failure and fallback behavior.
 
 ### Building the OCLP wrapper for issue #9
 

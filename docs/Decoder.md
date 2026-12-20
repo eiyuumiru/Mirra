@@ -12,12 +12,10 @@ AVConference imports `_VCPDecompressionSessionCreate` from VideoProcessing and
 VideoProcessing exports it. The host profile records both UUIDs and these two
 checks as `binaries`.
 
-The decision is logged as `verification`. `verified` means the build (`25G332`,
-`25G342`) or the exact AVConference/VideoProcessing UUID pair was tested on a
-real stream. `unverified` means the binaries are compatible but new to Mirra,
-for example another macOS 26 build; the hook is still loaded. `incompatible`
-means the symbol link is missing or could not be inspected, and `auto` uses the
-normal route.
+The decision is logged as `verification`. A matching symbol link is
+`unverified` until a live stream is tested. A missing or unreadable link is
+`incompatible`, even on a previously tested build. In that case `auto` uses
+the normal route and explicit `no_fls` reports the missing ABI evidence.
 
 The hook removes `NegotiationDetails` only for H.264 streams whose options contain
 `FLS` and whose SPS identifies Display P3 (color primaries 12). Other streams and
@@ -41,7 +39,7 @@ The advanced `host.decoder_route` setting accepts:
 
 | Value | Behavior |
 | --- | --- |
-| `auto` | Handle Display P3/FLS H.264 streams when AVConference imports the interposed call (verified or unverified binaries) |
+| `auto` | Handle Display P3/FLS H.264 streams when AVConference imports the interposed call |
 | `normal` | Use the normal decoder route |
 | `no_fls` | Remove `NegotiationDetails` for all H.264 streams; fails on a host whose binaries are incompatible |
 

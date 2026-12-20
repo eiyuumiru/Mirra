@@ -53,7 +53,7 @@ driver stack; it should preserve a working configuration for comparison.
 
 Mirra's decoder hook addresses the Display P3/FLS creation failure inspected on
 `25G332`. It loads on Intel hosts whose AVConference imports the interposed
-decoder call, marking other builds as unverified, preserves compressed samples
+decoder call, preserves compressed samples
 and stream metadata, and applies only to the selected supported policy. See [Decoder](Decoder.md) for exact matching
 and restoration behavior. A small Baseline frame does not exercise this path.
 

@@ -1,4 +1,4 @@
-"""Select the verified decoder route and own it for native support's lifetime."""
+"""Select the compatible decoder route and own it for native support's lifetime."""
 from collections import deque
 from datetime import datetime, timezone
 import json
@@ -18,13 +18,6 @@ from processes import process_birth
 from state import write_state
 from lifetime import emit_event
 from redaction import redact_text, redact_value
-
-# Intel builds verified on a real stream. This only marks a host as verified;
-# compatibility is decided from the actual binaries (see binary_profile).
-INSPECTED_BUILDS = ('25G332', '25G342')
-INSPECTED_BUILD = INSPECTED_BUILDS[0]
-# (build, AVConference uuid, VideoProcessing uuid) verified on a real stream.
-VERIFIED_BINARIES = (('25G342', 'CDB25780-AFAA-326D-A5C9-B8628DF915C4', '3EE0D5DE-F382-3E55-B793-03DCA33EB76E'),)
 
 AVCONFERENCE = '/System/Library/PrivateFrameworks/AVConference.framework/AVConference'
 VIDEOPROCESSING = '/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing'
@@ -89,17 +82,13 @@ def host_profile():
 
 
 def select_route(mode, host):
-    """Select by the actual ABI; auto filters the actual stream in the hook.
-    Known builds/binaries only mark it verified."""
+    """Require the live symbol link even for hosts seen in earlier releases."""
     if mode not in ('auto', 'normal', 'no_fls'):
         raise ValueError('Unknown decoder route setting')
     x86 = host.get('architecture') == 'x86_64'
-    known = host.get('build') in INSPECTED_BUILDS
-    binaries = host.get('binaries') if isinstance(host.get('binaries'), dict) else None
-    compatible = (x86 and binaries.get('imports_create') is True and binaries.get('exports_create') is True
-                  if binaries is not None else x86 and known)
-    pair = (binaries.get('avconference_uuid'), binaries.get('videoprocessing_uuid')) if binaries is not None else None
-    verified = known or (pair is not None and any(pair == entry[1:] for entry in VERIFIED_BINARIES))
+    binaries = host.get('binaries')
+    compatible = (x86 and isinstance(binaries, dict)
+                  and binaries.get('imports_create') is True and binaries.get('exports_create') is True)
     enabled = mode == 'no_fls' or (mode == 'auto' and compatible)
     if enabled and not compatible:
         raise RuntimeError('AVConference on this host does not import VCPDecompressionSessionCreate from VideoProcessing '
@@ -107,15 +96,14 @@ def select_route(mode, host):
     if mode != 'auto':
         reason = 'explicit decoder route'
     elif enabled:
-        reason = ('automatic Display P3/FLS compatibility' if verified else
-                  'automatic Display P3/FLS compatibility (unverified binaries; hook validates arguments)')
-    elif x86 and binaries is not None:
-        reason = 'normal decoder: AVConference does not import VCPDecompressionSessionCreate from VideoProcessing'
+        reason = 'automatic Display P3/FLS compatibility (unverified binaries; hook validates arguments)'
+    elif x86:
+        reason = 'normal decoder: AVConference import from VideoProcessing could not be confirmed'
     else:
         reason = 'normal decoder for this host'
     return {'requested': mode, 'mode': 'no_fls' if enabled else 'normal',
             'enabled': enabled, 'policy': 'fls_p3' if mode == 'auto' else 'all_h264',
-            'verification': 'incompatible' if not compatible else 'verified' if verified else 'unverified',
+            'verification': 'unverified' if compatible else 'incompatible',
             'host': dict(host), 'reason': reason}
 
 
