@@ -15,12 +15,15 @@ version query is unavailable, the loader recognizes the iOS 15 product-build
 family. Other iOS versions retain their existing exported-symbol lookup.
 
 The loader checks exports in MobileKeyBag, CryptoTokenKit and AppleKeyStore,
-then tries the existing verified map and the loaded images' `LC_SYMTAB` tables.
+then tries the loaded images' `LC_SYMTAB` tables.
 If the required local symbols are not mapped, it reads the active cache's
 inline local symbols or its `.symbols` companion. Cache UUIDs must match the
 running process; companion UUIDs must match the active cache's declaration.
+Development caches also support a companion named after the base cache.
 The reader handles both 32-bit file-offset and 64-bit VM-offset entry formats.
-It uses the current cache's symbol addresses, not offsets from another build.
+If a function moves outside the candidate images, the loader requires a
+unique definition and asks dyld for the system image owning that cache offset.
+It checks the loaded image's UUID against dyld's text metadata.
 
 Each returned address must belong to the selected loaded image's executable
 `__TEXT,__text` section, with the correct symbol section index and instruction
@@ -29,37 +32,37 @@ definitions are checked before a function can be used. Arm64e callers receive
 authenticated function pointers. Cache files are opened read-only, and their
 size, type, ownership and permissions are checked before mapping symbol data.
 
-`--capabilities` includes `keystore_resolution` diagnostics for iOS 15. Missing
-or mismatched cache data and unresolved functions keep the endpoint unavailable;
-the original error codes, missing-symbol list and protocol remain unchanged.
+After all required functions resolve, the bridge can atomically save the
+file-derived symbol records in its private service directory. The service
+account owns the index and its directory. A checksum detects corruption.
+If the symbol file becomes unavailable or a cache-wide search finds no
+definition for a required name, the bridge can reuse that individual record.
+Malformed or ambiguous search results block reuse. The cache magic, cache and
+companion UUIDs, symbol name, owner offset, image UUID and executable section
+must match. The loader applies the current slide on each launch. Staged checks
+use the same directory through `MIRRA_SERVICE_DIRECTORY`.
+
+`--capabilities` reports resolution counts under `keystore_resolution`.
+An update requires a complete staged result and a working keystore after
+restart. A failed restart check restores the previous executable.
 
 The format reader is project-authored code based on Apple's
 [dyld 852.2 format](https://github.com/apple-oss-distributions/dyld/blob/dyld-852.2/dyld3/shared-cache/dyld_cache_format.h)
 and [dyld 955 local-symbol reader](https://github.com/apple-oss-distributions/dyld/blob/dyld-955/common/DyldSharedCache.cpp).
 No Apple cache files or symbol tables are distributed with Mirra.
 
-## Existing verified map
+## Symbol availability
 
-The map in `src/phone/keystore-symbols.h` comes from
-[@OiviaDesu](https://github.com/OiviaDesu)'s
-[PR #4](https://github.com/eiyuumiru/Mirra/pull/4), commit `a193c167`.
-It contains 14 MobileKeyBag functions and four CryptoTokenKit parameter functions.
-The fallback requires iOS build `19H422` (15.8.8), generic arm64, the exact loaded
-image paths and UUIDs, and aligned addresses in executable `__TEXT,__text`.
-Malformed metadata, other builds and arm64e are rejected by this fixed map.
-They can use symbol discovery when their actual symbol data is available.
-The endpoint reuses its existing platform queries and keeps loaded image
-handles alive.
+The candidate image order in `src/phone/keystore-symbols.h` comes from
+[@OiviaDesu](https://github.com/OiviaDesu)'s [PR #4](https://github.com/eiyuumiru/Mirra/pull/4).
+The endpoint keeps the image handles alive. Every address must resolve on
+the running device. This also applies to `19H422`, where older Mirra releases
+could use fixed offsets. A first run needs exports or matching symbol data
+to establish the mapping. The earlier device test below covered
+the older resolver.
 
-This is part of the normal endpoint build. There is no alternate endpoint or
-OS-specific build option. Existing exports, certificate handling, session
-ownership and request/reply behavior remain on the existing path. Applying
-discovery to all iOS 15 builds does not establish that every device exposes the
-required private APIs or that every private operation succeeds.
-
-The ordinary endpoint compiler also uses the map with its reviewed import-stub
-fallback, and records both resolver-header hashes in the build report. The dyld and C
-imports are bounded by the existing allowlist; unknown imports remain errors.
+The endpoint build records both resolver-header hashes and checks the
+import-stub fallback against the reviewed import list.
 
 ## Checks
 
@@ -70,7 +73,8 @@ make symbols
 Host fixtures cover original symbol priority, missing-symbol reporting, shared
 API loading, image/CPU mismatches, command bounds, address arithmetic and owned
 session cleanup. Cache fixtures also exercise different function addresses,
-both entry formats, inline and companion files, loaded symbol tables, UUID
+both entry formats, inline and companion files, loaded symbol tables, moved
+definitions, restart with a different slide, invalid index permissions, UUID
 mismatches and malformed data. The production dyld API bindings are checked on
 the host. These fixtures never execute a private keystore function.
 
@@ -90,7 +94,7 @@ completed signing, both unlock steps and confirmation during a live connection
 on that device/build. The [successful connection](https://github.com/eiyuumiru/Mirra/issues/3#issuecomment-6787375682)
 also used a separate local OCLP media correction on MacBookPro10,1 (`25G332`).
 The new discovery path has host and compiler validation; physical-device
-validation on other iOS 15 builds is still needed.
+validation on iOS 15 is still needed.
 
 [Issue #1](https://github.com/eiyuumiru/Mirra/issues/1) concerns helper execution
 paths; [issue #2](https://github.com/eiyuumiru/Mirra/issues/2) concerns missing

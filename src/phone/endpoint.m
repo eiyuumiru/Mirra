@@ -189,12 +189,11 @@ static const char *keystore_path(void) {
 #endif
 }
 
+static NSString *bridge_directory;
+static BOOL write_private_file(NSString *path, NSData *data);
+
 // Private symbol fallback contributed by @OiviaDesu in PR #4 (a193c167).
 #if KEYSTORE_SYMBOL_TARGET || defined(MIRRA_SYMBOL_FIXTURES)
-
-static bool symbol_map_supported(const char *build, const char *architecture) {
-    return build && architecture && !strcmp(build, keystore_build) && !strcmp(architecture, "arm64");
-}
 
 static const MappedSymbol *find_symbol(const char *name) {
     if (!name) return NULL;
@@ -218,14 +217,13 @@ static bool slid_address(uint64_t value, intptr_t slide, uintptr_t *result) {
 // Validate metadata separately from dyld lookup so malformed and mismatched
 // images can be checked on the host without calling any private function.
 static void *image_address(const void *bytes, size_t length, uintptr_t address,
-                           intptr_t slide, const unsigned char *expected_uuid,
-                           bool allow_arm64e, unsigned section_index) {
+                           intptr_t slide, unsigned section_index, unsigned char *image_uuid) {
     if (!bytes || length < sizeof(struct mach_header_64) || (address & 3)) return NULL;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
     cpu_subtype_t subtype = header.cpusubtype & ~CPU_SUBTYPE_MASK;
     if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
-        (subtype != CPU_SUBTYPE_ARM64_ALL && !(allow_arm64e && subtype == CPU_SUBTYPE_ARM64E)) ||
+        (subtype != CPU_SUBTYPE_ARM64_ALL && subtype != CPU_SUBTYPE_ARM64E) ||
         header.sizeofcmds > length - sizeof(header)) return NULL;
     const unsigned char *cursor = (const unsigned char *)bytes + sizeof(header);
     size_t remaining = header.sizeofcmds;
@@ -242,8 +240,8 @@ static void *image_address(const void *bytes, size_t length, uintptr_t address,
             struct uuid_command uuid;
             if (command.cmdsize != sizeof(uuid) || ++uuid_count != 1) return NULL;
             memcpy(&uuid, cursor, sizeof(uuid));
-            uuid_ok = expected_uuid ? !memcmp(uuid.uuid, expected_uuid, sizeof(uuid.uuid))
-                                    : cache_uuid_present(uuid.uuid);
+            uuid_ok = cache_uuid_present(uuid.uuid);
+            if (image_uuid) memcpy(image_uuid, uuid.uuid, sizeof(uuid.uuid));
         } else if (command.cmd == LC_SEGMENT_64) {
             struct segment_command_64 segment;
             if (command.cmdsize < sizeof(segment)) return NULL;
@@ -262,7 +260,7 @@ static void *image_address(const void *bytes, size_t length, uintptr_t address,
                         (section.flags & S_ATTR_PURE_INSTRUCTIONS) &&
                         slid_address(section.addr, slide, &start) && address >= start &&
                         section.size >= 4 && address - start <= section.size - 4 &&
-                        (!section_index || sections + s + 1 == section_index)) text_ok = true;
+                        sections + s + 1 == section_index) text_ok = true;
                 }
             }
             sections += segment.nsects;
@@ -271,14 +269,6 @@ static void *image_address(const void *bytes, size_t length, uintptr_t address,
         remaining -= command.cmdsize;
     }
     return remaining == 0 && uuid_ok && text_ok ? (void *)address : NULL;
-}
-
-static void *image_symbol(const void *bytes, size_t length, uintptr_t base,
-                          intptr_t slide, const MappedSymbol *symbol) {
-    if (!symbol || symbol->image >= sizeof(keystore_images) / sizeof(*keystore_images) ||
-        symbol->offset > UINTPTR_MAX - base) return NULL;
-    return image_address(bytes, length, base + symbol->offset, slide,
-                         keystore_images[symbol->image].uuid, false, 0);
 }
 
 typedef struct {
@@ -340,6 +330,16 @@ static inline bool open_active_cache_symbols(const char *path, const CacheHeader
     if (open_cache_symbols(path, active->uuid, active->magic, output, error)) return true;
     if (!cache_uuid_present(active->symbols_uuid)) return false;
     char companion[PATH_MAX];
+    // dyld names the companion after the base cache, even for .development.
+    const char suffix[] = ".development";
+    size_t length = strlen(path);
+    if (length >= sizeof(suffix) - 1 && length < sizeof(companion) &&
+        !strcmp(path + length - (sizeof(suffix) - 1), suffix)) {
+        int stem = (int)(length - (sizeof(suffix) - 1));
+        int size = snprintf(companion, sizeof(companion), "%.*s.symbols", stem, path);
+        if (size > 0 && (size_t)size < sizeof(companion) &&
+            open_cache_symbols(companion, active->symbols_uuid, active->magic, output, error)) return true;
+    }
     int size = snprintf(companion, sizeof(companion), "%s.symbols", path);
     if (size < 0 || (size_t)size >= sizeof(companion)) return false;
     return open_cache_symbols(companion, active->symbols_uuid, active->magic, output, error);
@@ -372,27 +372,44 @@ static inline bool find_cache_symbols(const char *path, const CacheHeader *activ
 }
 
 static inline void *cache_symbol_function(const CacheSymbol *symbol, const void *image,
-                                          size_t length, intptr_t slide) {
+                                          size_t length, intptr_t slide, unsigned char *image_uuid) {
     const struct mach_header_64 *header = image;
     if (!image || length < sizeof(*header) || header->filetype != MH_DYLIB ||
         !(header->flags & MH_DYLIB_IN_CACHE)) return NULL;
     uintptr_t address;
     if (!slid_address(symbol->value, slide, &address)) return NULL;
-    void *function = image_address(image, length, address, slide, NULL, true, symbol->section);
+    void *function = image_address(image, length, address, slide, symbol->section, image_uuid);
 #if __has_feature(ptrauth_calls)
     if (function) function = ptrauth_sign_unauthenticated(function, ptrauth_key_asia, 0);
 #endif
     return function;
 }
 
+typedef struct {
+    uint64_t owner, value;
+    unsigned char uuid[16], section;
+    char name[64];
+} SymbolRecord;
+
 static inline void *cache_image_symbol(const CacheSymbols *symbols, uint64_t image_offset,
                                        const void *image, size_t length, intptr_t slide,
-                                       const char *name, CacheSymbolResult *result) {
+                                       const char *name, CacheSymbolResult *result, SymbolRecord *record) {
     CacheSymbol symbol;
     *result = cache_find_symbol(symbols, image_offset, name, &symbol);
     if (*result != CACHE_SYMBOL_FOUND) return NULL;
-    void *function = cache_symbol_function(&symbol, image, length, slide);
-    if (!function) *result = CACHE_SYMBOL_INVALID;
+    unsigned char uuid[16];
+    void *function = cache_symbol_function(&symbol, image, length, slide, uuid);
+    if (!function) {
+        *result = CACHE_SYMBOL_INVALID;
+        return NULL;
+    }
+    if (record) {
+        record->owner = image_offset;
+        record->value = symbol.value;
+        record->section = symbol.section;
+        memcpy(record->uuid, uuid, 16);
+        snprintf(record->name, sizeof(record->name), "%s", name);
+    }
     return function;
 }
 
@@ -453,7 +470,7 @@ static inline void *live_cache_symbol(const void *image, size_t length, intptr_t
     *result = cache_nlist_symbol((const void *)(base + nlists), (size_t)nlist_size,
                                  (const void *)(base + strings), table.strsize, name, &symbol);
     if (*result != CACHE_SYMBOL_FOUND) return NULL;
-    void *function = cache_symbol_function(&symbol, image, length, slide);
+    void *function = cache_symbol_function(&symbol, image, length, slide, NULL);
     if (!function) *result = CACHE_SYMBOL_INVALID;
     return function;
 }
@@ -470,6 +487,110 @@ static inline CacheRuntime cache_runtime(void) {
         .path = (CachePath)dlsym(RTLD_DEFAULT, "dyld_shared_cache_file_path")};
 }
 
+// dyld_priv.h, dyld_shared_cache_dylib_text_info v2. The path is valid
+// only during the callback. Never take a dlopen path from saved data.
+typedef struct {
+    uint64_t version, address, size;
+    unsigned char uuid[16];
+    const char *path;
+    uint64_t offset;
+} CacheText;
+typedef int (*IterateText)(const unsigned char *, void (^)(const CacheText *));
+
+static inline NSString *cache_owner_path(IterateText iterate, const CacheHeader *header,
+                                         uint64_t owner, const CacheSymbol *symbol,
+                                         unsigned char *uuid) {
+    if (!iterate) return nil;
+    __block NSString *path = nil;
+    __block unsigned matches = 0;
+    int status = iterate(header->uuid, ^(const CacheText *text) {
+        if (text->version < 2 || text->offset != owner) return;
+        matches++;
+        if (!text->path || !cache_uuid_present(text->uuid) || symbol->value < text->address ||
+            !cache_range(text->size, symbol->value - text->address, 4)) return;
+        NSString *candidate = [NSString stringWithUTF8String:text->path];
+        if (([candidate hasPrefix:@"/System/Library/"] || [candidate hasPrefix:@"/usr/lib/"]) &&
+            ![candidate.pathComponents containsObject:@".."]) {
+            path = candidate;
+            memcpy(uuid, text->uuid, 16);
+        }
+    });
+    return status == 0 && matches == 1 ? path : nil;
+}
+
+// Only the bridge account may publish or read this index, just like its
+// executable. Store dyld's unslid nlist values, never process pointers.
+typedef struct {
+    unsigned char magic[16], uuid[16], symbols_uuid[16];
+    SymbolRecord records[sizeof(keystore_symbols) / sizeof(*keystore_symbols)];
+    unsigned char checksum[CC_SHA256_DIGEST_LENGTH];
+} SymbolIndex;
+
+static inline NSString *symbol_index_path(NSString *directory) {
+    struct stat info;
+    if (!directory || lstat(directory.fileSystemRepresentation, &info) ||
+        !S_ISDIR(info.st_mode) || info.st_uid != getuid() || (info.st_mode & 077)) return nil;
+    return [directory stringByAppendingPathComponent:@"keystore-symbols.v1"];
+}
+
+static inline bool save_symbol_index(NSString *directory, const CacheHeader *header, SymbolIndex *index) {
+    NSString *path = symbol_index_path(directory);
+    if (!path) return false;
+    memcpy(index->magic, header->magic, 16);
+    memcpy(index->uuid, header->uuid, 16);
+    memcpy(index->symbols_uuid, header->symbols_uuid, 16);
+    CC_SHA256(index, offsetof(SymbolIndex, checksum), index->checksum);
+    return write_private_file(path, [NSData dataWithBytes:index length:sizeof(*index)]);
+}
+
+static inline bool read_symbol_index(NSString *directory, const CacheHeader *header, SymbolIndex *index) {
+    NSString *path = symbol_index_path(directory);
+    if (!path) return false;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat info;
+    SymbolIndex saved;
+    bool ok = !fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_uid == getuid() &&
+              !(info.st_mode & 077) && info.st_nlink == 1 && info.st_size == sizeof(saved) &&
+              pread(fd, &saved, sizeof(saved), 0) == sizeof(saved);
+    close(fd);
+    if (!ok || memcmp(saved.magic, header->magic, 16) || memcmp(saved.uuid, header->uuid, 16) ||
+        memcmp(saved.symbols_uuid, header->symbols_uuid, 16)) return false;
+    unsigned char checksum[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(&saved, offsetof(SymbolIndex, checksum), checksum);
+    if (memcmp(checksum, saved.checksum, sizeof(checksum))) return false;
+    *index = saved;
+    return true;
+}
+
+static inline void *indexed_function(const SymbolRecord *record, const char *name, uint64_t owner,
+                                     const void *image, size_t length, intptr_t slide) {
+    if (record->owner != owner || strncmp(record->name, name, sizeof(record->name)) ||
+        !record->value || !record->section) return NULL;
+    unsigned char uuid[16];
+    CacheSymbol symbol = {.value = record->value, .section = record->section};
+    void *function = cache_symbol_function(&symbol, image, length, slide, uuid);
+    return function && !memcmp(uuid, record->uuid, 16) ? function : NULL;
+}
+
+// Only a cache-wide miss permits a saved definition. A symbol in another
+// image takes precedence, and malformed or ambiguous entries stop lookup.
+static inline CacheSymbolResult cache_owner_symbol(const CacheSymbols *symbols, const char *name,
+                                                  const SymbolRecord *record, uint64_t *owner,
+                                                  CacheSymbol *symbol, bool *from_index) {
+    *from_index = false;
+    if (symbols) {
+        CacheSymbolResult result = cache_lookup_symbol(symbols, owner, true, name, symbol);
+        if (result != CACHE_SYMBOL_MISSING) return result;
+    }
+    if (strncmp(record->name, name, sizeof(record->name)) || !record->value || !record->section)
+        return CACHE_SYMBOL_MISSING;
+    *owner = record->owner;
+    *symbol = (CacheSymbol){.value = record->value, .section = record->section};
+    *from_index = true;
+    return CACHE_SYMBOL_FOUND;
+}
+
 #if KEYSTORE_SYMBOL_TARGET
 typedef struct {
     bool checked, available, file_checked;
@@ -478,61 +599,121 @@ typedef struct {
     CacheHeader header;
     const char *path;
     CacheSymbolsFile file;
-    unsigned live_resolved, file_resolved;
+    SymbolIndex index;
+    unsigned live_resolved, file_resolved, saved_resolved;
     const char *error;
 } CacheLookup;
 static CacheLookup cache_lookup;
 
-static void *shared_cache_symbol(const void *header, size_t length, intptr_t slide, const char *name) {
-    if (!cache_lookup.checked) {
-        cache_lookup.checked = true;
-        CacheRuntime runtime = cache_runtime();
-        unsigned char current_uuid[16];
-        cache_lookup.error = "shared_cache_api_unavailable";
-        if (!runtime.range || !runtime.uuid) return NULL;
-        cache_lookup.base = runtime.range(&cache_lookup.size);
-        cache_lookup.path = runtime.path ? runtime.path() : NULL;
-        cache_lookup.error = "shared_cache_identity_unavailable";
-        if (!cache_lookup.base || !runtime.uuid(current_uuid) ||
-            !cache_header(cache_lookup.base, cache_lookup.size, &cache_lookup.header) ||
-            memcmp(cache_lookup.header.uuid, current_uuid, 16)) return NULL;
-        cache_lookup.available = true;
-        cache_lookup.error = NULL;
+static bool prepare_cache(void) {
+    if (cache_lookup.checked) return cache_lookup.available;
+    cache_lookup.checked = true;
+    CacheRuntime runtime = cache_runtime();
+    unsigned char current_uuid[16];
+    cache_lookup.error = "shared_cache_api_unavailable";
+    if (!runtime.range || !runtime.uuid) return false;
+    cache_lookup.base = runtime.range(&cache_lookup.size);
+    cache_lookup.path = runtime.path ? runtime.path() : NULL;
+    cache_lookup.error = "shared_cache_identity_unavailable";
+    if (!cache_lookup.base || !runtime.uuid(current_uuid) ||
+        !cache_header(cache_lookup.base, cache_lookup.size, &cache_lookup.header) ||
+        memcmp(cache_lookup.header.uuid, current_uuid, 16)) return false;
+    cache_lookup.available = true;
+    cache_lookup.error = NULL;
+    return true;
+}
+
+static void prepare_local_symbols(void) {
+    if (cache_lookup.file_checked) return;
+    cache_lookup.file_checked = true;
+    find_cache_symbols(cache_lookup.path, &cache_lookup.header, &cache_lookup.file, &cache_lookup.error);
+    read_symbol_index(bridge_directory, &cache_lookup.header, &cache_lookup.index);
+}
+
+static void *shared_cache_symbol(const char *path, const MappedSymbol *mapped,
+                                 const unsigned char *expected_uuid, uint64_t expected_owner,
+                                 bool from_index) {
+    const char *name = mapped->name;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *loaded = _dyld_get_image_name(i);
+        if (!loaded || strcmp(loaded, path)) continue;
+        const struct mach_header_64 *header = (const void *)_dyld_get_image_header(i);
+        if (!header || header->sizeofcmds > 1024 * 1024 ||
+            (uintptr_t)header < (uintptr_t)cache_lookup.base) return NULL;
+        size_t length = sizeof(*header) + header->sizeofcmds;
+        uint64_t offset = (uintptr_t)header - (uintptr_t)cache_lookup.base;
+        if (!cache_range(cache_lookup.size, offset, length) ||
+            (expected_uuid && offset != expected_owner)) return NULL;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        CacheSymbolResult result;
+        if (!expected_uuid) {
+            void *live = live_cache_symbol(header, length, slide, cache_lookup.base,
+                                           cache_lookup.size, name, &result);
+            if (live) { cache_lookup.live_resolved++; return live; }
+        }
+        prepare_local_symbols();
+        SymbolRecord *record = &cache_lookup.index.records[mapped - keystore_symbols];
+        if (from_index) {
+            if (expected_uuid && memcmp(record->uuid, expected_uuid, 16)) return NULL;
+            void *saved = indexed_function(record, name, offset, header, length, slide);
+            if (saved) cache_lookup.saved_resolved++;
+            return saved;
+        }
+        if (!cache_lookup.file.mapping) return NULL;
+        SymbolRecord verified = {0};
+        void *function = cache_image_symbol(&cache_lookup.file.symbols, offset, header, length,
+                                             slide, name, &result, &verified);
+        if (result == CACHE_SYMBOL_MISSING) return NULL;
+        if (!function || (expected_uuid && memcmp(verified.uuid, expected_uuid, 16))) {
+            cache_lookup.error = "cache_local_symbols_invalid";
+            return NULL;
+        }
+        *record = verified;
+        cache_lookup.file_resolved++;
+        return function;
     }
-    if (!cache_lookup.available || (uintptr_t)header < (uintptr_t)cache_lookup.base) return NULL;
-    uint64_t offset = (uintptr_t)header - (uintptr_t)cache_lookup.base;
-    if (!cache_range(cache_lookup.size, offset, length)) return NULL;
-    CacheSymbolResult result;
-    void *function = live_cache_symbol(header, length, slide, cache_lookup.base, cache_lookup.size, name, &result);
-    if (function) { cache_lookup.live_resolved++; return function; }
-    if (!cache_lookup.file_checked) {
-        cache_lookup.file_checked = true;
-        find_cache_symbols(cache_lookup.path, &cache_lookup.header,
-                            &cache_lookup.file, &cache_lookup.error);
-    }
-    if (!cache_lookup.file.mapping) return NULL;
-    function = cache_image_symbol(&cache_lookup.file.symbols, offset, header, length, slide, name, &result);
-    if (function) cache_lookup.file_resolved++;
+    return NULL;
+}
+
+static void *resolve_cache_owner(const MappedSymbol *mapped, void *const *handles) {
+    prepare_local_symbols();
+    uint64_t owner = 0;
+    CacheSymbol symbol;
+    bool from_index;
+    const SymbolRecord *record = &cache_lookup.index.records[mapped - keystore_symbols];
+    const CacheSymbols *table = cache_lookup.file.mapping ? &cache_lookup.file.symbols : NULL;
+    CacheSymbolResult result = cache_owner_symbol(table, mapped->name, record, &owner, &symbol, &from_index);
     if (result == CACHE_SYMBOL_INVALID) cache_lookup.error = "cache_local_symbols_invalid";
-    return function;
+    if (result != CACHE_SYMBOL_FOUND) return NULL;
+    if (from_index) {
+        // Known images work even on dyld versions without the text iterator.
+        size_t count = sizeof(keystore_images) / sizeof(*keystore_images);
+        for (size_t i = 0; i <= count; i++) {
+            if (!handles[i]) continue;
+            const char *path = i < count ? keystore_images[i] : keystore_path();
+            void *function = shared_cache_symbol(path, mapped, record->uuid, owner, true);
+            if (function) return function;
+        }
+    }
+    unsigned char uuid[16];
+    IterateText iterate = (IterateText)dlsym(RTLD_DEFAULT, "dyld_shared_cache_iterate_text");
+    NSString *path = cache_owner_path(iterate, &cache_lookup.header, owner, &symbol, uuid);
+    if (!path || !dlopen(path.UTF8String, RTLD_LAZY | RTLD_LOCAL)) return NULL;
+    return shared_cache_symbol(path.UTF8String, mapped, uuid, owner, from_index);
 }
 #endif
 #endif
 
 static void *mapped_keystore_symbol(const char *name) {
 #if KEYSTORE_SYMBOL_TARGET
-    // Reuse the endpoint's platform helpers and inspect the build once, only
-    // after a normal lookup fails. Other hosts keep the ordinary lookup path.
-    static bool checked, supported, discovery;
+    static bool checked, discovery;
     if (!checked) {
-        supported = symbol_map_supported(system_value("kern.osversion").UTF8String,
-                                         process_architecture().UTF8String);
         discovery = cache_discovery_supported(system_value("kern.osproductversion").UTF8String,
                                               system_value("kern.osversion").UTF8String,
                                               process_architecture().UTF8String);
         checked = true;
     }
-    if (!supported && !discovery) return NULL;
+    if (!discovery) return NULL;
     const MappedSymbol *symbol = find_symbol(name);
     if (!symbol) return NULL;
     // Called from the endpoint's serial request loop; retain handles for the
@@ -542,30 +723,20 @@ static void *mapped_keystore_symbol(const char *name) {
     // Prefer exports in every candidate before using any private symbol.
     for (unsigned pass = 0; pass <= image_count; pass++) {
         unsigned index = pass < image_count ? (symbol->image + pass) % image_count : image_count;
-        const char *path = index < image_count ? keystore_images[index].path : keystore_path();
+        const char *path = index < image_count ? keystore_images[index] : keystore_path();
         if (!handles[index]) handles[index] = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
         void *exported = handles[index] ? dlsym(handles[index], name) : NULL;
         if (exported) return exported;
     }
+    if (!prepare_cache()) return NULL;
     for (unsigned pass = 0; pass <= image_count; pass++) {
         unsigned index = pass < image_count ? (symbol->image + pass) % image_count : image_count;
         if (!handles[index]) continue;
-        const char *path = index < image_count ? keystore_images[index].path : keystore_path();
-        for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-            const char *loaded = _dyld_get_image_name(i);
-            if (!loaded || strcmp(loaded, path)) continue;
-            const struct mach_header_64 *header = (const void *)_dyld_get_image_header(i);
-            // dyld owns these headers; bound metadata before either resolver.
-            if (!header || header->sizeofcmds > 1024 * 1024) return NULL;
-            size_t length = sizeof(*header) + header->sizeofcmds;
-            intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-            void *function = supported && index == symbol->image
-                ? image_symbol(header, length, (uintptr_t)header, slide, symbol) : NULL;
-            if (!function && discovery) function = shared_cache_symbol(header, length, slide, name);
-            if (function) return function;
-            break;
-        }
+        const char *path = index < image_count ? keystore_images[index] : keystore_path();
+        void *function = shared_cache_symbol(path, symbol, NULL, 0, false);
+        if (function) return function;
     }
+    return resolve_cache_owner(symbol, handles);
 #else
     (void)name;
 #endif
@@ -1152,7 +1323,11 @@ static NSMutableDictionary *capability_report(void *library, KeyStore *keys, BOO
             @"cache_symbols_checked": @(cache_lookup.file_checked),
             @"cache_symbols_available": @(cache_lookup.file.mapping != NULL),
             @"loaded_symbols_resolved": @(cache_lookup.live_resolved),
-            @"cache_file_symbols_resolved": @(cache_lookup.file_resolved)} mutableCopy];
+            @"cache_file_symbols_resolved": @(cache_lookup.file_resolved),
+            @"saved_symbols_resolved": @(cache_lookup.saved_resolved)} mutableCopy];
+        if (*available && bridge_directory && cache_lookup.file_resolved)
+            resolution[@"symbol_index_saved"] = @(save_symbol_index(bridge_directory,
+                &cache_lookup.header, &cache_lookup.index));
         if (cache_lookup.error) resolution[@"error"] = @(cache_lookup.error);
         report[@"keystore_resolution"] = resolution;
     }
@@ -1188,7 +1363,6 @@ static dispatch_queue_t bridge_queue;
 static KeyStore bridge_keys;
 static BOOL bridge_available;
 static NSDictionary *bridge_capabilities;
-static NSString *bridge_directory;
 static NSString *bridge_token;
 static int bridge_port;
 static NSUInteger bridge_connections;
@@ -2031,6 +2205,10 @@ int main(int argc, const char *argv[]) {
         if (argc == 3 && (!strcmp(argv[1], "--export-certificate") || !strcmp(argv[1], "--issue-certificate")))
             return export_certificate(argv[2], !strcmp(argv[1], "--issue-certificate"));
         if (argc == 2 && !strcmp(argv[1], "--capabilities")) {
+#if KEYSTORE_SYMBOL_TARGET
+            const char *directory = getenv("MIRRA_SERVICE_DIRECTORY");
+            if (directory && directory[0] == '/') bridge_directory = @(directory);
+#endif
             KeyStore keys = {0};
             BOOL available = NO;
             reply(capability_report(keystore_library(), &keys, &available));

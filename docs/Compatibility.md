@@ -96,7 +96,7 @@ changes require separate evidence; Mirra's diagnostics do not apply them.
 | --- | --- |
 | Compatible arm64 bridge, active jailbreak, iOS 15+ | Must run the helper and complete certificate, attestation and remote-session operations; age/model/OS alone is insufficient |
 | Generic arm64 helper on an arm64e device | CPU target compatibility is only one step. Private API and SEP behavior still require validation on that jailbreak/build |
-| iOS 15 symbol discovery | Normal exports take priority; guarded loaded-image/cache discovery covers iOS 15. The fixed fallback map is only for `19H422` and matching image UUIDs |
+| iOS 15 symbol discovery | Normal exports take priority. Missing exports require matching symbols from the active images, dyld cache or a previously verified local index for that cache. |
 | Standard rootful/rootless jailbreak layouts | Existing signing and allowed executable placement apply. A working rootless layout is not proof that every jailbreak permits attestation |
 | A11 configurations with jailbreak SEP restrictions | Restricted SEP/passcode behavior can block operations even after helper launch or key generation. Mirra does not bypass the restriction |
 | RootHide | Currently unsupported. Retained filesystem path handling does not establish working attestation and authentication |

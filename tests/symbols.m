@@ -22,7 +22,7 @@ static Fixture fixture(unsigned image) {
     f.header = (struct mach_header_64){.magic = MH_MAGIC_64, .cputype = CPU_TYPE_ARM64,
         .cpusubtype = CPU_SUBTYPE_ARM64_ALL, .ncmds = 2, .sizeofcmds = sizeof(f) - sizeof(f.header)};
     f.uuid.cmd = LC_UUID; f.uuid.cmdsize = sizeof(f.uuid);
-    memcpy(f.uuid.uuid, keystore_images[image].uuid, sizeof(f.uuid.uuid));
+    f.uuid.uuid[0] = (unsigned char)(image + 1);
     f.segment = (struct segment_command_64){.cmd = LC_SEGMENT_64,
         .cmdsize = sizeof(f.segment) + sizeof(f.section), .vmaddr = 0x100000,
         .vmsize = 0x80000, .initprot = VM_PROT_READ | VM_PROT_EXECUTE, .nsects = 1};
@@ -33,8 +33,8 @@ static Fixture fixture(unsigned image) {
     return f;
 }
 
-static void *resolve_fixture(Fixture f, const MappedSymbol *symbol) {
-    return image_symbol(&f, sizeof(f), 0x200000, 0x100000, symbol);
+static uintptr_t fixture_offset(size_t index) {
+    return 0x2000 + index * 0x40;
 }
 
 typedef struct {
@@ -74,7 +74,13 @@ static CacheFixture cache_fixture(bool wide, uint64_t delta) {
     CacheSymbolsInfo info = {.entries_offset = sizeof(info), .entries_count = 2,
         .nlist_offset = sizeof(info) + 2 * entry_size, .nlist_count = count};
     info.strings_offset = info.nlist_offset + count * sizeof(struct nlist_64);
-    unsigned starts[] = {0, 14}, counts[] = {14, 4};
+    uint32_t counts[2] = {0};
+    for (unsigned i = 0; i < count; i++) {
+        unsigned image = keystore_symbols[i].image;
+        CHECK(image < 2 && (!i || image >= keystore_symbols[i - 1].image));
+        counts[image]++;
+    }
+    uint32_t starts[] = {0, counts[0]};
     for (unsigned i = 0; i < 2; i++) {
         unsigned char *entry = f.bytes + info.entries_offset + i * entry_size;
         memcpy(entry, &f.offsets[i], wide ? 8 : 4);
@@ -85,7 +91,7 @@ static CacheFixture cache_fixture(bool wide, uint64_t delta) {
     for (unsigned i = 0; i < count; i++) {
         const MappedSymbol *s = &keystore_symbols[i];
         struct nlist_64 entry = {.n_type = N_SECT, .n_sect = 1,
-            .n_value = 0x100000 + f.offsets[s->image] + s->offset + delta};
+            .n_value = 0x100000 + f.offsets[s->image] + fixture_offset(i) + delta};
         entry.n_un.n_strx = info.strings_size;
         int size = snprintf((char *)f.bytes + info.strings_offset + info.strings_size,
                             sizeof(f.bytes) - info.strings_offset - info.strings_size, "_%s", s->name);
@@ -101,7 +107,6 @@ static CacheFixture cache_fixture(bool wide, uint64_t delta) {
 static Fixture cache_image(CacheFixture *cache, unsigned image) {
     Fixture f = fixture(image);
     f.header.filetype = MH_DYLIB; f.header.flags = MH_DYLIB_IN_CACHE;
-    f.uuid.uuid[0] ^= 0xa5; // These images intentionally do not match the fixed map.
     f.segment.vmaddr = 0x100000 + cache->offsets[image];
     f.section.addr = f.segment.vmaddr + 0x1000;
     return f;
@@ -117,7 +122,7 @@ static void *cache_api_fallback(const char *name) {
     Fixture image = cache_image(api_cache, s->image);
     CacheSymbolResult result;
     return cache_image_symbol(&api_symbols, api_cache->offsets[s->image], &image,
-                              sizeof(image), 0x100000, name, &result);
+                              sizeof(image), 0x100000, name, &result, NULL);
 }
 
 static void *cache_api_export(void *library, const char *name) {
@@ -134,18 +139,19 @@ static void test_cache_tables(void) {
             const MappedSymbol *s = &keystore_symbols[i];
             CacheSymbol value; CacheSymbolResult result;
             CHECK(cache_find_symbol(&table, original.offsets[s->image], s->name, &value) == CACHE_SYMBOL_FOUND);
-            CHECK(value.value == 0x100000 + original.offsets[s->image] + s->offset + original.delta);
+            uint64_t owner = 0;
+            CHECK(cache_lookup_symbol(&table, &owner, true, s->name, &value) == CACHE_SYMBOL_FOUND);
+            CHECK(owner == original.offsets[s->image]);
+            CHECK(value.value == 0x100000 + original.offsets[s->image] + fixture_offset(i) + original.delta);
             Fixture image = cache_image(&original, s->image);
-            CHECK(!image_symbol(&image, sizeof(image), image.segment.vmaddr + 0x100000,
-                                 0x100000, s));
             CHECK(cache_image_symbol(&table, original.offsets[s->image], &image, sizeof(image),
-                                      0x100000, s->name, &result) == (void *)(uintptr_t)(value.value + 0x100000));
+                                      0x100000, s->name, &result, NULL) == (void *)(uintptr_t)(value.value + 0x100000));
             image.header.cpusubtype = CPU_SUBTYPE_ARM64E;
             CHECK(cache_image_symbol(&table, original.offsets[s->image], &image, sizeof(image),
-                                      0x100000, s->name, &result) != NULL);
+                                      0x100000, s->name, &result, NULL) != NULL);
             image.header.flags = 0;
             CHECK(!cache_image_symbol(&table, original.offsets[s->image], &image, sizeof(image),
-                                       0x100000, s->name, &result));
+                                       0x100000, s->name, &result, NULL));
         }
         api_cache = &original; api_symbols = table; api_fallback_calls = 0;
         KeyStore keys = {0};
@@ -185,6 +191,12 @@ static void test_cache_tables(void) {
             CHECK(cache_find_symbol(&table, bad.offsets[0], "aks_create_bag", &value) == CACHE_SYMBOL_INVALID);
         }
         bad = original;
+        uint64_t owner = 0;
+        cache_put_nlist(&bad, cache_info(&bad).nlist_count - 1, cache_nlist(&bad, 0));
+        CHECK(cache_symbols(bad.bytes, bad.length, wide, &table));
+        CHECK(cache_lookup_symbol(&table, &owner, true, "aks_create_bag", &value) == CACHE_SYMBOL_INVALID);
+        CHECK(cache_find_symbol(&table, original.offsets[0], "aks_create_bag", &value) == CACHE_SYMBOL_FOUND);
+        bad = original;
         cache_put_nlist(&bad, 1, cache_nlist(&bad, 0));
         CHECK(cache_symbols(bad.bytes, bad.length, wide, &table));
         CHECK(cache_find_symbol(&table, bad.offsets[0], "aks_create_bag", &value) == CACHE_SYMBOL_FOUND);
@@ -201,11 +213,11 @@ static void test_cache_tables(void) {
         struct nlist_64 entry = cache_nlist(&bad, 0); entry.n_sect = 2;
         cache_put_nlist(&bad, 0, entry);
         CHECK(!cache_image_symbol(&table, bad.offsets[0], &image, sizeof(image), 0x100000,
-                                   "aks_create_bag", &result));
+                                   "aks_create_bag", &result, NULL));
         entry.n_sect = 1; entry.n_value = image.segment.vmaddr + image.segment.vmsize;
         cache_put_nlist(&bad, 0, entry);
         CHECK(!cache_image_symbol(&table, bad.offsets[0], &image, sizeof(image), 0x100000,
-                                   "aks_create_bag", &result));
+                                   "aks_create_bag", &result, NULL));
     }
 }
 
@@ -283,9 +295,20 @@ static void test_cache_files(void) {
     CHECK(open_active_cache_symbols(main, &header, &file, &error)); close_cache_symbols(&file);
     CHECK(unlink(main) == 0);
     CHECK(open_active_cache_symbols(main, &header, &file, &error)); close_cache_symbols(&file);
+    char development[PATH_MAX];
+    CHECK(snprintf(development, sizeof(development), "%s/cache.development", directory) > 0);
+    CHECK(open_active_cache_symbols(development, &header, &file, &error));
+    close_cache_symbols(&file);
     header.symbols_uuid[0] ^= 4;
     CHECK(!open_active_cache_symbols(main, &header, &file, &error));
     CHECK(!strcmp(error, "cache_symbols_uuid_mismatch"));
+    CHECK(!open_active_cache_symbols(development, &header, &file, &error));
+    header.symbols_uuid[0] ^= 4;
+    CHECK(unlink(companion) == 0);
+    CHECK(snprintf(companion, sizeof(companion), "%s/cache.development.symbols", directory) > 0);
+    write_cache_fixture(companion, true, symbols_uuid, NULL, &symbols);
+    CHECK(open_active_cache_symbols(development, &header, &file, &error));
+    close_cache_symbols(&file);
     CHECK(unlink(companion) == 0 && rmdir(directory) == 0);
 }
 
@@ -338,6 +361,119 @@ static void test_loaded_symbols(void) {
     CHECK(result == CACHE_SYMBOL_MISSING);
 }
 
+static CacheText text_owner;
+static int enumerate_owner(const unsigned char *uuid, void (^callback)(const CacheText *)) {
+    callback(&text_owner);
+    if (uuid[0] == 2) callback(&text_owner);
+    return uuid[0] == 3 ? -1 : 0;
+}
+
+static void test_owner(void) {
+    CacheHeader header = {.uuid = {1}};
+    CacheSymbol symbol = {.value = 0x4020, .section = 1};
+    text_owner = (CacheText){.version = 2, .address = 0x4000, .size = 0x1000,
+        .uuid = {7}, .path = "/usr/lib/Relocated.dylib", .offset = 0x3000};
+    unsigned char uuid[16];
+#define OWNER() cache_owner_path(enumerate_owner, &header, 0x3000, &symbol, uuid)
+    CHECK([OWNER() isEqualToString:@(text_owner.path)] && uuid[0] == 7);
+    header.uuid[0] = 2; CHECK(!OWNER());
+    header.uuid[0] = 3; CHECK(!OWNER());
+    header.uuid[0] = 1;
+    CacheText original = text_owner;
+#define INVALID_OWNER(change) do { text_owner = original; change; CHECK(!OWNER()); } while (0)
+    INVALID_OWNER(text_owner.path = "/tmp/fake");
+    INVALID_OWNER(text_owner.path = "/usr/lib/../../tmp/fake");
+    INVALID_OWNER(text_owner.path = NULL);
+    INVALID_OWNER(text_owner.version = 1);
+    INVALID_OWNER(text_owner.offset++);
+    INVALID_OWNER(text_owner.uuid[0] = 0);
+    INVALID_OWNER(text_owner.address = symbol.value + 1);
+    INVALID_OWNER(text_owner.size = 0x23);
+#undef INVALID_OWNER
+#undef OWNER
+}
+
+static void test_symbol_restart(void) {
+    char tmp[] = "/tmp/mirra-index-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL);
+    NSString *directory = @(tmp);
+    CacheHeader header = {.magic = "dyld_v1   arm64", .uuid = {1}, .symbols_uuid = {2}};
+    SymbolIndex original = {0}, saved = {0};
+    CHECK(!read_symbol_index(directory, &header, &saved));
+    CacheFixture cache = cache_fixture(true, 0x2000);
+    CacheSymbols table;
+    CHECK(cache_symbols(cache.bytes, cache.length, true, &table));
+    size_t count = sizeof(keystore_symbols) / sizeof(*keystore_symbols);
+    for (size_t i = 0; i < count; i++) {
+        const MappedSymbol *s = &keystore_symbols[i];
+        Fixture image = cache_image(&cache, s->image);
+        CacheSymbolResult result;
+        CHECK(cache_image_symbol(&table, cache.offsets[s->image], &image, sizeof(image),
+                                 0x100000, s->name, &result, &original.records[i]));
+    }
+    CHECK(save_symbol_index(directory, &header, &original));
+    CHECK(read_symbol_index(directory, &header, &saved));
+    for (size_t i = 0; i < count; i++) {
+        const MappedSymbol *s = &keystore_symbols[i];
+        Fixture image = cache_image(&cache, s->image);
+        uint64_t owner = cache.offsets[s->image];
+        SymbolRecord record = saved.records[i];
+        struct nlist_64 entry = cache_nlist(&cache, i);
+        struct nlist_64 changed = entry;
+        CacheSymbol symbol;
+        uint64_t resolved_owner = 0;
+        bool from_index;
+#define LOOKUP() cache_owner_symbol(&table, s->name, &record, &resolved_owner, &symbol, &from_index)
+        // A partial symbol file can omit any individual name.
+        changed.n_un.n_strx = 0;
+        cache_put_nlist(&cache, i, changed);
+        CHECK(LOOKUP() == CACHE_SYMBOL_FOUND && from_index);
+        CHECK(resolved_owner == owner && symbol.value == entry.n_value && symbol.section == entry.n_sect);
+        record.name[0] ^= 1;
+        CHECK(LOOKUP() == CACHE_SYMBOL_MISSING && !from_index);
+        record.name[0] ^= 1;
+        // A malformed definition blocks reuse. A valid new definition wins.
+        changed = entry;
+        changed.n_value++;
+        cache_put_nlist(&cache, i, changed);
+        CHECK(LOOKUP() == CACHE_SYMBOL_INVALID && !from_index);
+        changed.n_value = entry.n_value + 4;
+        cache_put_nlist(&cache, i, changed);
+        CHECK(LOOKUP() == CACHE_SYMBOL_FOUND && !from_index);
+        CHECK(resolved_owner == owner && symbol.value == changed.n_value);
+        cache_put_nlist(&cache, i, entry);
+#undef LOOKUP
+#define RESTORE() indexed_function(&record, s->name, owner, &image, sizeof(image), 0x400000)
+        CHECK(RESTORE() == (void *)(uintptr_t)(image.segment.vmaddr + fixture_offset(i) + cache.delta + 0x400000));
+        record.owner++; CHECK(!RESTORE()); record.owner--;
+        record.name[0] ^= 1; CHECK(!RESTORE()); record.name[0] ^= 1;
+        record.section++; CHECK(!RESTORE()); record.section--;
+        record.value++; CHECK(!RESTORE()); record.value--;
+        image.uuid.uuid[0] ^= 8; CHECK(!RESTORE());
+#undef RESTORE
+    }
+    header.uuid[1]++; CHECK(!read_symbol_index(directory, &header, &saved)); header.uuid[1]--;
+    memcpy(header.magic, "dyld_v1  arm64e", 16);
+    CHECK(!read_symbol_index(directory, &header, &saved));
+    memcpy(header.magic, "dyld_v1   arm64", 16);
+    header.symbols_uuid[1]++; CHECK(!read_symbol_index(directory, &header, &saved)); header.symbols_uuid[1]--;
+    CHECK(read_symbol_index(directory, &header, &saved));
+    NSString *path = symbol_index_path(directory);
+    const char *file = path.fileSystemRepresentation;
+    CHECK(chmod(tmp, 0755) == 0 && !read_symbol_index(directory, &header, &saved));
+    CHECK(!save_symbol_index(directory, &header, &original));
+    CHECK(chmod(tmp, 0700) == 0 && chmod(file, 0644) == 0);
+    CHECK(!read_symbol_index(directory, &header, &saved));
+    CHECK(chmod(file, 0600) == 0);
+    saved.records[0].value += 4;
+    CHECK(write_private_file(path, [NSData dataWithBytes:&saved length:sizeof(saved)]));
+    CHECK(!read_symbol_index(directory, &header, &saved));
+    CHECK(truncate(file, sizeof(saved) - 1) == 0 && !read_symbol_index(directory, &header, &saved));
+    CHECK(unlink(file) == 0 && symlink("absent", file) == 0);
+    CHECK(!read_symbol_index(directory, &header, &saved));
+    CHECK(unlink(file) == 0 && rmdir(tmp) == 0);
+}
+
 static void test_discovery_platform(void) {
     const char *versions[] = {"15", "15.0", "15.0.1", "15.1", "15.2", "15.3", "15.4", "15.5",
                              "15.6", "15.7", "15.8", "15.8.6", "15.8.8", "15.999.123"};
@@ -365,35 +501,31 @@ static void test_discovery_platform(void) {
 }
 
 int main(void) {
-    CHECK(symbol_map_supported("19H422", "arm64"));
-    CHECK(!symbol_map_supported("19H421", "arm64")); CHECK(!symbol_map_supported("19H422x", "arm64"));
-    CHECK(!symbol_map_supported(NULL, "arm64")); CHECK(!find_symbol(NULL));
+    CHECK(!find_symbol(NULL));
     CHECK(!find_symbol("aks_unknown"));
-    CHECK(!symbol_map_supported("19H422", "arm64e"));
-    CHECK(!symbol_map_supported("19H422", "x86_64"));
-    CHECK(!symbol_map_supported("19H422", NULL));
     CHECK(!mapped_keystore_symbol("aks_create_bag")); // Host never enables the fallback.
     for (size_t i = 0; i < sizeof(keystore_symbols) / sizeof(*keystore_symbols); i++) {
         const MappedSymbol *s = &keystore_symbols[i];
-        Fixture f = fixture(s->image);
         CHECK(find_symbol(s->name) == s);
-        CHECK(resolve_fixture(f, s) == (void *)(0x200000 + s->offset));
-        CHECK(image_symbol(&f, sizeof(f), 0x80000, -0x80000, s) == (void *)(0x80000 + s->offset));
-        f.uuid.uuid[0] ^= 1;
-        CHECK(!resolve_fixture(f, s));
+        Fixture f = fixture(s->image);
+        uintptr_t offset = fixture_offset(i);
+        CHECK(image_address(&f, sizeof(f), 0x200000 + offset, 0x100000, 1, NULL) == (void *)(0x200000 + offset));
+        CHECK(image_address(&f, sizeof(f), 0x80000 + offset, -0x80000, 1, NULL) == (void *)(0x80000 + offset));
+        CHECK(!image_address(&f, sizeof(f), 0x200000 + offset, 0x100000, 2, NULL));
     }
-    const MappedSymbol *s = find_symbol("aks_create_bag");
     Fixture f = fixture(0);
+    uintptr_t offset = fixture_offset(0);
     for (size_t n = 0; n < sizeof(f); n++)
-        CHECK(!image_symbol(&f, n, 0x200000, 0x100000, s));
-    CHECK(!image_symbol(NULL, sizeof(f), 0x200000, 0x100000, s));
-    CHECK(!image_symbol(&f, sizeof(f), 0x200000, 0x100000, NULL));
-    CHECK(!image_symbol(&f, sizeof(f), UINTPTR_MAX - 3, 0, s));
-    CHECK(!image_symbol(&f, sizeof(f), 0x200001, 0x100000, s));
-#define REJECT(change) do { f = fixture(0); change; CHECK(!resolve_fixture(f, s)); } while (0)
+        CHECK(!image_address(&f, n, 0x200000 + offset, 0x100000, 1, NULL));
+    CHECK(!image_address(NULL, sizeof(f), 0x200000 + offset, 0x100000, 1, NULL));
+    CHECK(!image_address(&f, sizeof(f), 0x200000 + offset, 0x100000, 0, NULL));
+    CHECK(!image_address(&f, sizeof(f), UINTPTR_MAX - 3, 0, 1, NULL));
+    CHECK(!image_address(&f, sizeof(f), 0x200001 + offset, 0x100000, 1, NULL));
+#define REJECT(change) do { f = fixture(0); change; CHECK(!image_address(&f, sizeof(f), 0x200000 + offset, 0x100000, 1, NULL)); } while (0)
+    REJECT(memset(f.uuid.uuid, 0, sizeof(f.uuid.uuid)));
     REJECT(f.header.magic = MH_CIGAM_64);
     REJECT(f.header.cputype = CPU_TYPE_X86_64);
-    REJECT(f.header.cpusubtype = CPU_SUBTYPE_ARM64E);
+    REJECT(f.header.cpusubtype = CPU_SUBTYPE_ARM64_V8);
     REJECT(f.header.ncmds = 1);
     REJECT(f.header.ncmds = 3);
     REJECT(f.header.sizeofcmds = UINT32_MAX);
@@ -407,9 +539,9 @@ int main(void) {
     REJECT(strcpy(f.segment.segname, "__DATA"));
     REJECT(f.segment.vmaddr = UINT64_MAX - 2);
     REJECT(f.segment.vmsize = 3);
-    REJECT(f.section.addr = 0x100000 + s->offset + 4);
+    REJECT(f.section.addr = 0x100000 + offset + 4);
     REJECT(f.section.size = 3);
-    REJECT(f.section.addr = 0x100000; f.section.size = s->offset + 3);
+    REJECT(f.section.addr = 0x100000; f.section.size = offset + 3);
     REJECT(f.section.addr = UINT64_MAX - 2);
     REJECT(f.section.flags = 0);
     REJECT(strcpy(f.section.sectname, "__cstring"));
@@ -422,7 +554,9 @@ int main(void) {
     test_discovery_platform();
     test_cache_tables();
     test_cache_files();
+    test_owner();
+    test_symbol_restart();
     test_loaded_symbols();
-    printf("PASS: %u keystore symbol-map guard checks (no private functions executed)\n", checks);
+    printf("PASS: %u keystore symbol discovery checks (no private functions executed)\n", checks);
     return 0;
 }

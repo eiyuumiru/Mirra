@@ -129,15 +129,18 @@ static inline CacheSymbolResult cache_nlist_symbol(const void *bytes, size_t len
     return CACHE_SYMBOL_FOUND;
 }
 
-static inline CacheSymbolResult cache_find_symbol(const CacheSymbols *symbols,
-                                                  uint64_t image_offset, const char *name,
-                                                  CacheSymbol *output) {
-    if (!symbols || !name || !output) return CACHE_SYMBOL_INVALID;
+// Match the preferred owner first. A cache-wide search is only for moved
+// definitions and must identify exactly one owner.
+static inline CacheSymbolResult cache_lookup_symbol(const CacheSymbols *symbols,
+                                                    uint64_t *image_offset, bool any_owner,
+                                                    const char *name, CacheSymbol *output) {
+    if (!symbols || !image_offset || !name || !output) return CACHE_SYMBOL_INVALID;
     const CacheSymbolsInfo *info = &symbols->info;
     const unsigned char *entries = symbols->bytes + info->entries_offset;
     size_t entry_size = symbols->wide_entries ? 16 : 12;
     bool image_found = false;
-    uint32_t first = 0, count = 0;
+    uint64_t owner = 0, scanned = 0;
+    CacheSymbolResult result = CACHE_SYMBOL_MISSING;
     for (uint32_t i = 0; i < info->entries_count; i++) {
         const unsigned char *entry = entries + (size_t)i * entry_size;
         uint64_t offset = 0;
@@ -147,14 +150,31 @@ static inline CacheSymbolResult cache_find_symbol(const CacheSymbols *symbols,
         memcpy(&size, entry + entry_size - 4, 4);
         if (start > info->nlist_count || size > info->nlist_count - start)
             return CACHE_SYMBOL_INVALID;
-        if (offset != image_offset) continue;
-        if (image_found) return CACHE_SYMBOL_INVALID;
-        image_found = true; first = start; count = size;
+        // Malformed overlapping ranges must not turn a full search quadratic.
+        scanned += size;
+        if (any_owner && scanned > info->nlist_count) return CACHE_SYMBOL_INVALID;
+        if (!any_owner && offset != *image_offset) continue;
+        if (!any_owner && image_found) return CACHE_SYMBOL_INVALID;
+        image_found = true;
+        CacheSymbol candidate;
+        CacheSymbolResult match = cache_nlist_symbol(
+            symbols->bytes + info->nlist_offset + (size_t)start * sizeof(struct nlist_64),
+            (size_t)size * sizeof(struct nlist_64),
+            symbols->bytes + info->strings_offset, info->strings_size, name, &candidate);
+        if (match == CACHE_SYMBOL_MISSING) continue;
+        if (match == CACHE_SYMBOL_INVALID || result == CACHE_SYMBOL_FOUND) return CACHE_SYMBOL_INVALID;
+        owner = offset;
+        *output = candidate;
+        result = CACHE_SYMBOL_FOUND;
     }
-    if (!image_found) return CACHE_SYMBOL_MISSING;
-    return cache_nlist_symbol(symbols->bytes + info->nlist_offset + (size_t)first * sizeof(struct nlist_64),
-                              (size_t)count * sizeof(struct nlist_64),
-                              symbols->bytes + info->strings_offset, info->strings_size, name, output);
+    if (result == CACHE_SYMBOL_FOUND) *image_offset = owner;
+    return result;
+}
+
+static inline CacheSymbolResult cache_find_symbol(const CacheSymbols *symbols,
+                                                  uint64_t image_offset, const char *name,
+                                                  CacheSymbol *output) {
+    return cache_lookup_symbol(symbols, &image_offset, false, name, output);
 }
 
 // All iOS 15 versions use this discovery path; no minor-version/build list.
