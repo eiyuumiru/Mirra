@@ -1,9 +1,12 @@
-// Stand-in for the wrapper and the Objective-C classes it re-exports.
+// The old library supplies the classes. The broken wrapper adds a function
+// in place of the RemoteScreen constant.
 #import <Foundation/Foundation.h>
 
+#ifndef AWDL_CLASSES_ONLY
 __attribute__((naked, noinline, used)) void AWDLTrafficRegistrationServiceRemoteScreen(void) {
     __asm__(".byte 0x55,0x48,0x89,0xe5,0x31,0xc0,0x5d,0xc3");
 }
+#endif
 
 @interface AWDLTrafficRegistrationConfiguration : NSObject
 @property(copy) id uniqueIdentifier;

@@ -58,6 +58,27 @@ iMac startup failure has the same cause. Mirra chooses `no_fls` automatically
 for Intel `25G332`;
 see [Decoder compatibility](Decoder.md) for unload failure and fallback behavior.
 
+### Building the OCLP wrapper for issue #9
+
+The WiFiPeerToPeer wrappers in the [13.7.2-24 and 13.7.2-25 payloads](https://github.com/dortania/PatcherSupportPkg/tree/2.0.10/Universal-Binaries)
+export the same function stub. For [issue #9](https://github.com/eiyuumiru/Mirra/issues/9),
+the [wrapper source](../src/oclp/Shims/WiFiPeerToPeer/Main.m) defines the service
+as an `NSString *const` containing `RemoteScreen`. This change takes effect when
+the wireless payload is rebuilt and deployed through OCLP.
+
+In the wrapper build, copy the file to `Shims/WiFiPeerToPeer/Main.m` under
+the shim directory layout used by [Moraea Stubber](https://github.com/moraea/moraea-common/blob/1d57d082f55bf5fdab8736b4eb48a08aad58a51f/Tools/Stubber.m#L380-L407).
+If that file exists, merge the contents. Keep the literal `// nostub` line in
+the scanned directory so Stubber skips generating the function. Preserve the
+re-export of `WiFiPeerToPeerOld.dylib`. Check the rebuilt wrapper with `nm -m`
+and verify that `_AWDLTrafficRegistrationServiceRemoteScreen` is in a constant
+data section.
+
+`make awdl-service` links the shim to a fixture for the old library. It tests
+reservation and identifier decoding before calling Mirra's repair and checks
+that the repair skips both initializers. A live test on the affected Mac is
+still needed to verify the rest of the Mirroring session.
+
 ## AWDL reservation type errors
 
 [Issue #10](https://github.com/eiyuumiru/Mirra/issues/10) reports an `NSDate`

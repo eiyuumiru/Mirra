@@ -141,14 +141,22 @@ $(BUILD)/awdl-service: tests/awdl-service.m src/mirroring/awdl-service.m src/mir
 $(BUILD)/awdl-fixture.dylib: tests/awdl-fixture.m $(BUILD)/.host-target | $(BUILD)/.dir
 	xcrun clang $(HOST_FLAGS) -dynamiclib -fobjc-arc -Wall -Wextra -Werror -framework Foundation "$<" -o "$@"
 
+$(BUILD)/awdl-old.dylib: tests/awdl-fixture.m $(BUILD)/.host-target | $(BUILD)/.dir
+	xcrun clang $(HOST_FLAGS) -dynamiclib -fobjc-arc -Wall -Wextra -Werror -framework Foundation -DAWDL_CLASSES_ONLY -install_name "@loader_path/awdl-old.dylib" "$<" -o "$@"
+
+$(BUILD)/awdl-wrapper.dylib: src/oclp/Shims/WiFiPeerToPeer/Main.m $(BUILD)/awdl-old.dylib
+	grep -Fxq '// nostub AWDLTrafficRegistrationServiceRemoteScreen' "$<"
+	xcrun clang $(HOST_FLAGS) -dynamiclib -Wall -Wextra -Werror -framework Foundation -Wl,-reexport_library,$(BUILD)/awdl-old.dylib "$<" -o "$@"
+
 $(BUILD)/awdl-lookup: tests/awdl-lookup.m src/mirroring/awdl-service.m src/mirroring/awdl-service.h $(BUILD)/.host-target | $(BUILD)/.dir
 	xcrun clang $(HOST_FLAGS) -fobjc-arc -Wall -Wextra -Werror -framework Foundation "$<" -o "$@"
 
 .PHONY: awdl-service
-awdl-service: $(BUILD)/awdl-service $(BUILD)/awdl-lookup $(BUILD)/awdl-fixture.dylib
+awdl-service: $(BUILD)/awdl-service $(BUILD)/awdl-lookup $(BUILD)/awdl-fixture.dylib $(BUILD)/awdl-wrapper.dylib
 	$(BUILD)/awdl-service
 	$(BUILD)/awdl-lookup "$(BUILD)/awdl-fixture.dylib" local
 	$(BUILD)/awdl-lookup "$(BUILD)/awdl-fixture.dylib" unloaded
+	$(BUILD)/awdl-lookup "$(BUILD)/awdl-wrapper.dylib" upstream
 
 keystore: $(BUILD)/keyprobe $(BUILD)/endpointprobe
 	python3 tests/checkkeystore.py

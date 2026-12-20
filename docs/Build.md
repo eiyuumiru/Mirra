@@ -108,7 +108,7 @@ Run the checks appropriate to the change:
 | `make authorization` | SSH password helper and secure input channel |
 | `make keystore` | Bridge protocol and owned-session cleanup |
 | `make media` | Media hook behavior and incompatible-interface rejection |
-| `make awdl-service` | Public OCLP symbol lookup, repair guards and object lifetime using fixture classes |
+| `make awdl-service` | OCLP wrapper constant, symbol lookup, repair guards and object lifetime using fixture classes |
 | `make symbols` | Shared keystore loader and image guards using host fixtures |
 | `make endpoint-protocol` | Actual phone request loop and Python broker with synthetic keystore/activation APIs; no phone or SEP is accessed |
 | `make compatibility` | macOS version and architecture acceptance |
