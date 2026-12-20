@@ -126,6 +126,7 @@ impl Fixture {
                 Box::new(FakeApps { pids: vec![], errors: vec![], verified: HashMap::new(), identity: None, on_poll: None })
             }),
             bridge_update: Arc::new(|_, _| Ok(None)),
+            adapter_rejected: None,
             config_root: root.clone(),
         };
         let fixture = Fixture { _temp: temp, _workspace: workspace, service, run, directory, backend, socket, births, launch, apps_calls, probes };
@@ -196,6 +197,20 @@ fn live_health_ready_does_not_claim_mirroring_connection() {
     assert!(f.apps_calls.lock().unwrap().is_empty());
     assert_eq!(result.as_object().unwrap().keys().collect::<Vec<_>>(), ["schema_version", "observed_at", "state", "title",
         "detail", "actions", "bridge_transport", "mirroring_connection_verified"]);
+}
+
+#[test]
+fn rejection_in_the_live_run_blocks_connect_without_exposing_the_path() {
+    let mut f = Fixture::new();
+    f.probes.adapter_rejected = Some(|run| run.ends_with("runtime/native-test"));
+    let server = f.reply(json!({"ready": true}), None);
+    let result = crate::preflight::check(&|| f.observe());
+    server.join().unwrap();
+    assert_eq!(result["state"], "blocked");
+    assert_eq!(result["report"]["state"], "adapter_rejected");
+    assert_eq!(result["report"]["actions"], json!(["refresh", "stop", "guide"]));
+    assert!(!pyjson_text(&result).contains("native-test"));
+    assert!(result["message"].as_str().unwrap().contains("Library Validation"));
 }
 
 #[test]
@@ -315,7 +330,8 @@ fn explicit_failure_has_recovery_guidance_without_private_error() {
 
 #[test]
 fn backend_generation_change_invalidates_a_positive_reply() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    f.probes.adapter_rejected = Some(|_| true);
     let (backend, path) = (f.backend.clone(), f.run.join("backend-status.json"));
     let server = f.reply(json!({"ready": true}), Some(Box::new(move || {
         backend.lock().unwrap().insert("attempt".into(), json!(2));

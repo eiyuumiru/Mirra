@@ -91,6 +91,8 @@ pub struct Probes {
     /// `NativeAppObserver(executable, adapter)`
     pub apps: AppFactory,
     pub bridge_update: UpdateCheck,
+    /// Only Connect requests a bounded search of recent host diagnostics.
+    pub adapter_rejected: Option<fn(&Path) -> bool>,
     pub config_root: PathBuf,
 }
 
@@ -104,6 +106,7 @@ impl Default for Probes {
                 Box::new(NativeAppObserver::new(util::text(executable), util::text(adapter)))
             }),
             bridge_update: Arc::new(bridge_update_report),
+            adapter_rejected: None,
             config_root: default_root(),
         }
     }
@@ -334,6 +337,8 @@ fn observe_installed(service: &dyn SupportService, probes: &Probes, timeout: Dur
     let ready = response.get("ready");
     let relaunch = ready == Some(&Value::Bool(true))
         && mirroring_needs_relaunch(probes, &configuration, &run, &backend, &children)?;
+    let rejected = ready == Some(&Value::Bool(true)) && !relaunch
+        && probes.adapter_rejected.is_some_and(|check| check(&run));
     let after = service.status()?;
     let current = read_private(&run.join("backend-status.json"))?;
     if before != after || backend != current || !util::alive(&probes.birth, &birth)? || !truthy(after.get("backend_ready")) {
@@ -368,6 +373,11 @@ fn observe_installed(service: &dyn SupportService, probes: &Probes, timeout: Dur
         return Ok(report("waiting_for_mirroring_exit", "Quit iPhone Mirroring",
             "Support has reconnected. Quit Apple’s iPhone Mirroring with Command-Q to close the previous session, then refresh Mirra and choose Connect to start a fresh one.",
             &["refresh", "stop"], t));
+    }
+    if rejected {
+        return Ok(report("adapter_rejected", "macOS blocked Mirroring support",
+            "Library Validation recently rejected a Mirra library in iPhone Mirroring. Opening it again may cause a crash. Check the Mac’s compatibility in the setup guide. Keep your bridge pairing.",
+            &["refresh", "stop", "guide"], t));
     }
     let mut ready = report("ready", "Bridge is ready",
         "Choose Connect to find your iPhone in Apple’s iPhone Mirroring. Keep it locked and nearby, with Wi-Fi and Bluetooth on. The bridge is available; the iPhone connection is not yet confirmed.",

@@ -35,7 +35,7 @@ per release: v0.1.0 uses 31, v0.1.1 uses 32, v0.1.2 uses 33, v0.1.3 uses 34, v0.
 The local v0.2.1 build uses ad-hoc signing and is not notarized. It has not
 been published by the build or verification commands.
 
-The v0.1.3 distribution uses a persistent self-signed certificate. It is not an
+The v0.2.1 distribution uses a persistent self-signed certificate. It is not an
 Apple Developer ID and the app is not notarized. Signature verification checks
 integrity; it does not establish Apple trust or guarantee that Gatekeeper will
 retain an earlier approval. Keep the certificate's private key and keychain

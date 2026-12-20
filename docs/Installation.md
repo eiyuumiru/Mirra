@@ -27,7 +27,7 @@ csrutil status
 
 ## macOS security prompts
 
-The v0.1.3 download is signed with Mirra's self-signed certificate. It is not
+The v0.2.1 download is signed with Mirra's self-signed certificate. It is not
 signed with an Apple Developer ID and is not notarized. Self-signing provides a
 consistent signing identity, but does not establish Apple trust or guarantee
 that macOS will retain a previous approval after an update. Local builds use
@@ -37,6 +37,28 @@ If macOS blocks a trusted copy, **System Settings → Privacy & Security** may o
 **Open Anyway** after an attempted launch. Follow
 [Apple's security guidance](https://support.apple.com/en-us/102445);
 do not disable Gatekeeper globally.
+
+## macOS blocked Mirroring support
+
+Apple's [Library Validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
+checks libraries inside the receiving app. Approving Mirra at first launch
+does not give its libraries Apple's platform identity. The v0.2.1 disk image
+uses the Mirra certificate for the app and its adapters. A missing Team ID
+alone cannot tell you whether macOS rejected them.
+
+On the [Mac in issue #9](https://github.com/eiyuumiru/Mirra/issues/9), the kernel
+rejected both `sockets.dylib` and `media.dylib` in iPhone Mirroring. The bridge
+still answered. The [RemoteScreen repair](Media.md#oclp-remotescreen-service-repair)
+requires the media adapter to load before the first Wi-Fi reservation.
+That host configuration is unsupported. The reporter also observed loss of
+DRM playback with system-wide AMFI changes. Keep AMFI enabled.
+
+Check Mirra's logs for a Library Validation rejection. Connect checks the
+last two minutes of available kernel logs for the current support session
+and pauses a repeat launch on a matching rejection. A first launch or a
+launch from Finder can still crash. Missing or redacted logs are inconclusive.
+Keep the existing pairing and include the macOS build, Wi-Fi patch version
+and rejection message in the issue, with private paths removed.
 
 ## Set up the bridge
 

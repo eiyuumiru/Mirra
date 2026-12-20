@@ -1,7 +1,33 @@
-//! Check only the configured bridge before opening Apple's Mirroring app
-//! (port of `scripts/preflight.py`).
+//! Check the configured bridge and host before opening Apple's Mirroring app.
+use std::path::Path;
+
 use mirra_core::activity;
+use mirra_core::subprocess::{run, RunOptions};
 use serde_json::{json, Value};
+
+use crate::{logstream, util};
+
+/// A previous failure only describes the exact staged libraries of that run.
+/// Never send raw kernel output through the activity logger.
+pub(crate) fn recent_rejection(directory: &Path) -> bool {
+    let command = ["/usr/bin/log", "show", "--last", "2m", "--style", "ndjson",
+        "--predicate", logstream::VALIDATION_PREDICATE];
+    let options = RunOptions::new().capture().timeout_secs(2.0).check();
+    run(&command, &options).is_ok_and(|output| rejected_in(&output.stdout, directory))
+}
+
+fn rejected_in(output: &[u8], directory: &Path) -> bool {
+    output.split(|b| *b == b'\n').any(|line| {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else { return false };
+        let Some(path) = logstream::rejected_adapter(&value) else { return false };
+        let path = Path::new(path);
+        let expanded = match path.strip_prefix("~") {
+            Ok(relative) => util::home().join(relative),
+            Err(_) => path.to_owned(),
+        };
+        expanded.parent() == Some(directory)
+    })
+}
 
 /// Observe live bridge/launch health without changing the service.
 ///
@@ -21,6 +47,35 @@ pub fn check(observer: &dyn Fn() -> Value) -> Value {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn only_a_kernel_rejection_of_the_current_mirroring_adapters_counts() {
+        let relative = "Library/Application Support/Mirra/current/runtime/native-20261208-070501";
+        let directory = util::home().join(relative);
+        let event = format!("Library Validation failed:\nRejecting '~/{relative}/media.dylib'\n\
+            (Team ID: none, platform: no) for process 'iPhone Mirroring' (Team ID: N/A, platform: yes)");
+        let record = json!({"processID": 0, "processImagePath": "/kernel",
+            "subsystem": "com.apple.MobileFileIntegrity", "category": "library_validation_failure",
+            "eventMessage": event});
+        let line = record.to_string();
+        assert!(rejected_in(format!("bad json\n{line}\n").as_bytes(), &directory));
+        assert!(!rejected_in(line.as_bytes(), &directory.with_file_name("native-other")));
+        let mut absolute = record.clone();
+        absolute["eventMessage"] = json!(event.replace('~', &util::text(&util::home())).replace("media.", "sockets."));
+        assert!(rejected_in(absolute.to_string().as_bytes(), &directory));
+        for (from, to) in [("iPhone Mirroring", "sharingd"), ("media.dylib", "keystore.dylib"),
+            ("media.dylib", "media.dylib.old"), ("~/Library", "<private>"), ("Rejecting", "Inspecting"),
+            ("library_validation_failure", "unrelated"), ("\"processID\":0", "\"processID\":42")] {
+            assert!(!rejected_in(line.replace(from, to).as_bytes(), &directory), "{from}");
+        }
+        for verbose in [false, true] {
+            assert!(logstream::predicate(verbose).contains(logstream::VALIDATION_PREDICATE));
+            let entry = logstream::project(line.as_bytes(), verbose).unwrap();
+            assert_eq!(entry["level"], "error");
+            assert!(!entry.to_string().contains(relative));
+            assert!(logstream::project(line.replace("media.", "private.").as_bytes(), verbose).is_none());
+        }
+    }
 
     #[test]
     fn ready_bridge_opens_without_other_queries() {

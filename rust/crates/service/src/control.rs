@@ -110,6 +110,9 @@ pub trait ControlEnv {
     fn service(&self) -> &dyn SupportService;
     /// `readiness.observe(service)`
     fn observe(&self) -> Value;
+    fn observe_for_launch(&self) -> Value {
+        self.observe()
+    }
     fn load_config(&self, path: &Path) -> Result<Config>;
     /// `readiness.bridge_update_report(config)` (2 s timeout)
     fn bridge_update_report(&self, config: &Config) -> Result<Option<Value>>;
@@ -137,6 +140,11 @@ impl ControlEnv for SystemControl {
     }
     fn observe(&self) -> Value {
         readiness::observe_with(&self.service, &self.probes, Duration::from_secs(2))
+    }
+    fn observe_for_launch(&self) -> Value {
+        let mut probes = self.probes.clone();
+        probes.adapter_rejected = Some(preflight::recent_rejection);
+        readiness::observe_with(&self.service, &probes, Duration::from_secs(2))
     }
     fn load_config(&self, path: &Path) -> Result<Config> {
         Ok(load_config(Some(path), &self.probes.config_root)?)
@@ -188,7 +196,7 @@ pub fn renew_certificate(env: &dyn ControlEnv) -> Result<Value> {
 fn act(action: &str, env: &dyn ControlEnv) -> Result<Value> {
     match action {
         "preflight" => {
-            let checked = preflight::check(&|| env.observe());
+            let checked = preflight::check(&|| env.observe_for_launch());
             Ok(json!({"ok": true, "report": checked["report"], "preflight": checked}))
         }
         "renew" => renew_certificate(env),

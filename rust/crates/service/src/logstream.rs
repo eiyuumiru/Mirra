@@ -15,6 +15,11 @@ use crate::signals::StopSignals;
 use crate::util::{self, py_str, truncate_chars};
 
 pub const NOISY_FRAMEWORKS: [&str; 3] = ["com.apple.AppKit", "com.apple.defaults", "com.apple.launchservices"];
+pub(crate) const VALIDATION_PREDICATE: &str = concat!(
+    "(process == \"kernel\" AND subsystem == \"com.apple.MobileFileIntegrity\"",
+    " AND category == \"library_validation_failure\" AND eventMessage CONTAINS \"iPhone Mirroring\"",
+    " AND eventMessage CONTAINS \"/Mirra/current/runtime/native-\")");
+
 pub const PREDICATE: &str = concat!(
     "process == \"iPhone Mirroring\" OR (process == \"sharingd\" AND composedMessage BEGINSWITH \"MIRRA_KEYSTORE\")",
     " OR (process == \"avconferenced\" AND (composedMessage CONTAINS \"MIRRA_DECODER\"",
@@ -22,18 +27,39 @@ pub const PREDICATE: &str = concat!(
     " OR composedMessage CONTAINS \"Dec_fps\")) OR process BEGINSWITH \"VTDecoderXPCService\"");
 
 pub fn predicate(verbose: bool) -> String {
+    let sources = format!("{PREDICATE} OR {VALIDATION_PREDICATE}");
     if verbose {
-        return PREDICATE.to_string();
+        return sources;
     }
     let mut names = NOISY_FRAMEWORKS.to_vec();
     names.sort();
     let frameworks: Vec<String> = names.iter().map(|n| format!("subsystem == \"{}\"", n)).collect();
-    format!("({}) AND NOT (logType == \"debug\" AND ({}))", PREDICATE, frameworks.join(" OR "))
+    format!("({}) AND NOT (logType == \"debug\" AND ({}))", sources, frameworks.join(" OR "))
+}
+
+pub(crate) fn rejected_adapter(value: &Value) -> Option<&str> {
+    if value["processID"] != 0 || value["subsystem"] != "com.apple.MobileFileIntegrity"
+        || value["category"] != "library_validation_failure" {
+        return None;
+    }
+    let event = value["eventMessage"].as_str()?;
+    let (prefix, rejection) = event.split_once("Rejecting '")?;
+    let (path, reason) = rejection.split_once('\'')?;
+    if !prefix.contains("Library Validation failed") || !reason.contains("for process 'iPhone Mirroring'") {
+        return None;
+    }
+    let (_, staged) = path.rsplit_once("/Mirra/current/runtime/native-")?;
+    let (run, library) = staged.split_once('/')?;
+    (!run.is_empty() && matches!(library, "media.dylib" | "sockets.dylib")).then_some(path)
 }
 
 /// `project(raw, verbose)`: one viewer entry for an ndjson log record.
 pub fn project(raw: &[u8], verbose: bool) -> Option<Value> {
     let value: Value = serde_json::from_slice(raw).ok()?;
+    if value["processID"] == 0 || value["subsystem"] == "com.apple.MobileFileIntegrity" {
+        return rejected_adapter(&value).map(|_| notice("Apple Mirroring", "error",
+            "Library Validation rejected a Mirra library in iPhone Mirroring. Check Mac compatibility."));
+    }
     let value = value.as_object()?;
     let event = value.get("eventMessage")?.as_str()?;
     let kind = value.get("messageType").map(py_str).unwrap_or_default().to_lowercase();
@@ -271,7 +297,7 @@ mod tests {
         assert!(project(value.to_string().as_bytes(), false).is_some());
         assert!(predicate(false).contains("logType == \"debug\""));
         assert!(!predicate(true).contains("logType == \"debug\""));
-        assert_eq!(predicate(false), format!("({}) AND NOT (logType == \"debug\" AND (subsystem == \"com.apple.AppKit\" OR subsystem == \"com.apple.defaults\" OR subsystem == \"com.apple.launchservices\"))", PREDICATE));
+        assert_eq!(predicate(false), format!("({}) AND NOT (logType == \"debug\" AND (subsystem == \"com.apple.AppKit\" OR subsystem == \"com.apple.defaults\" OR subsystem == \"com.apple.launchservices\"))", predicate(true)));
         assert!(project(b"not json", false).is_none());
         assert!(project(br#"{"eventMessage": 4}"#, false).is_none());
     }

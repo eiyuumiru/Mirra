@@ -155,6 +155,7 @@ GitHub's **Source code** downloads provide the source for each tagged release.
 | Waiting for the bridge | Active jailbreak, bridge service and the selected Wi-Fi address or USB device |
 | iPhone not found | Target lock state, proximity, Wi-Fi, Bluetooth and Apple Account |
 | Bridge ready but Mirroring fails | Apple's connection error and logs from the same attempt |
+| macOS blocked Mirroring support | [Library Validation and host compatibility](docs/Installation.md#macos-blocked-mirroring-support) |
 | Blank or interrupted video | Wi-Fi/AWDL, decoder logs and [decoder compatibility](docs/Decoder.md) |
 | Duplicate Launchpad entries | Keep one installed app and archive development copies |
 
