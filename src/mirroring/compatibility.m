@@ -74,9 +74,6 @@ NSDictionary *MirroringMediaCompatibilityReport(void) {
     NSString *architecture = system_value("hw.machine");
     NSString *build = system_value("kern.osversion");
     NSString *version = system_value("kern.osproductversion");
-    // Keep the live-tested reference separate from experimental compatibility.
-    // Symbol presence/type encodings cannot prove private implementation behavior.
-    BOOL referenceMatch = [architecture isEqual:@"x86_64"] && [build isEqual:@"25G332"];
     BOOL hostSupported = MirroringMediaHostSupported(architecture, version);
     BOOL compatible = hostSupported;
     NSMutableArray *methods = [NSMutableArray array];
@@ -99,8 +96,7 @@ NSDictionary *MirroringMediaCompatibilityReport(void) {
     return @{@"schema_version": @1, @"profile": @MIRRA_MEDIA_PROFILE, @"compatible": @(compatible),
         @"architecture": architecture, @"os_build": build, @"os_version": version,
         @"minimum_macos": @"15.0", @"host_supported": @(hostSupported),
-        @"experimental_host": @(!referenceMatch),
-        @"reference_build": @"25G332", @"reference_match": @(referenceMatch), @"frameworks": loaded,
+        @"frameworks": loaded,
         @"methods": methods, @"private_symbols": symbols,
         @"native_mirroring_verified": [NSNull null],
         @"scope": @"Host ABI checks only. Device compatibility, connection, video, audio and input require live validation."};

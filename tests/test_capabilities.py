@@ -50,6 +50,51 @@ class NativeFeatureTests(unittest.TestCase):
                    'known_apple_apps': [secret], 'known_apple_records': [{'url': secret}]}
         self.assertNotIn(secret, json.dumps(summarize(settings, catalog)))
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Foundation')
+    def test_gate_processes_isolate_failure_and_preserve_partial_results(self):
+        # Exercise the actual launcher and serializer with synthetic child
+        # responses. No Apple notification service is contacted by this test.
+        fixture = r'''
+#define main capabilities_main
+#include "src/tools/capabilities.m"
+#undef main
+#include <unistd.h>
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSDictionary *result;
+        if (argc == 3 && !strcmp(argv[1], "--notification-gate")) {
+            NSString *name = @(argv[2]);
+            if ([name isEqual:@"UNCOneness"]) raise(SIGKILL);
+            if ([name isEqual:@"UNCDaemonEnabled"]) pause();
+            if ([name isEqual:@"eligibility-query"]) return 1;
+            result = [name isEqual:@"eligibility-answer"] ?
+                eligibilityResult(731, 0, 4) : @{@"flag":@NO};
+        } else {
+            NSMutableDictionary *policy = [NSMutableDictionary dictionary];
+            notificationPolicy(policy);
+            result = @{@"policy":policy, @"future":eligibilityResult(731, 0, 99),
+                       @"failed":eligibilityResult(731, 5, 4)};
+        }
+        NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
+        fwrite(json.bytes, 1, json.length, stdout);
+        return 0;
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / 'probe'
+            subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-framework', 'Foundation', '-I',
+                            str(Path(__file__).resolve().parents[1]), '-x', 'objective-c', '-',
+                            '-o', str(helper)], input=fixture, text=True, check=True)
+            output = json.loads(subprocess.check_output([helper], timeout=12))
+        gates = summarize(output['policy'], {})['local_gate_observations']
+        self.assertIs(gates['notification_gate_abi_supported'], False)
+        self.assertEqual(gates['feature_flags'], {'UNCRemoteServicesNeeded': False})
+        self.assertEqual(gates['eligibility'], {'domain': 731, 'status': 0, 'answer_raw': 4,
+                                                'gate_passes': True})
+        self.assertEqual(output['future'], {'domain': 731, 'status': 0, 'answer_raw': 99})
+        self.assertEqual(output['failed'], {'domain': 731, 'status': 5, 'answer_raw': 4})
+
     def test_timeout_and_failed_helper_leave_independent_catalog_observable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); (root / 'build').mkdir()

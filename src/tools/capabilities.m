@@ -6,49 +6,135 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <mach-o/getsect.h>
+#include <signal.h>
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#endif
 #include <sys/sysctl.h>
 
 typedef bool (*EligibilityGetter)(void) __attribute__((swiftcall));
 
-static void notificationGates(NSMutableDictionary *report) {
+static NSArray<NSString *> *notificationFlags(void) {
+    return @[@"UNCOneness", @"UNCDaemonEnabled", @"UNCRemoteServicesNeeded"];
+}
+
+// RTLD_FIRST excludes dependency exports. Check the actual code symbol too.
+// C has no runtime type encoding, so each call runs in a disposable process.
+static void *codeExport(void *library, const char *name) {
+    void *symbol = library ? dlsym(library, name) : NULL;
+    if (!symbol) return NULL;
+    void *address = symbol;
+#if __has_feature(ptrauth_calls)
+    address = ptrauth_strip(symbol, ptrauth_key_function_pointer);
+#endif
+    Dl_info info;
+    if (!dladdr(address, &info) || info.dli_saddr != address || !info.dli_sname ||
+        strcmp(info.dli_sname, name)) return NULL;
+    unsigned long size = 0;
+    const uint8_t *text = getsectiondata(info.dli_fbase, "__TEXT", "__text", &size);
+    if (!text || (uintptr_t)address - (uintptr_t)text >= size) return NULL;
+    return symbol;
+}
+
+@protocol EligibilityQuery
+- (instancetype)initWithDomain:(uint64_t)domain error:(NSError **)error;
+- (uint64_t)answer;
+@end
+
+static NSDictionary *eligibilityResult(uint64_t domain, int status, uint64_t answer) {
+    NSMutableDictionary *result = [@{@"domain":@(domain), @"status":@(status),
+                                     @"answer_raw":@(answer)} mutableCopy];
+    // Preserve the observed RemoteNotificationsProperties rule for known
+    // answers. A new enum value is observable but its meaning is unknown.
+    if (status == 0 && answer <= 4)
+        result[@"gate_passes"] = @((bool)(answer == 1 || answer == 4));
+    return result;
+}
+
+static NSDictionary *probeGate(NSString *name) {
+    int mode = RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST;
+    if ([notificationFlags() containsObject:name]) {
+        void *library = dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", mode);
+        uint8_t (*getter)(void) = codeExport(library, name.UTF8String);
+        if (!getter) return nil;
+        uint8_t value = getter();
+        return value <= 1 ? @{@"flag":@((bool)value)} : nil;
+    }
+    BOOL useQuery = [name isEqualToString:@"eligibility-query"];
+    if (!useQuery && ![name isEqualToString:@"eligibility-answer"]) return nil;
+    void *library = dlopen("/usr/lib/system/libsystem_eligibility.dylib", mode);
+    uint64_t (*domainForName)(const char *) = codeExport(library, "os_eligibility_domain_for_name");
+    if (!domainForName) return nil;
+    uint64_t domain = domainForName("OS_ELIGIBILITY_DOMAIN_IRON");
+    if (!domain || domain == UINT64_MAX) return nil;
+    if (useQuery) {
+        if (!dlopen("/System/Library/PrivateFrameworks/OSEligibility.framework/OSEligibility", mode)) return nil;
+        Class cls = NSClassFromString(@"OSEligibilityQuery");
+        Method init = class_getInstanceMethod(cls, @selector(initWithDomain:error:));
+        Method answer = class_getInstanceMethod(cls, @selector(answer));
+        if (!init || !answer || strcmp(method_getTypeEncoding(init), "@32@0:8Q16^@24") ||
+            strcmp(method_getTypeEncoding(answer), "Q16@0:8")) return nil;
+        NSError *error = nil;
+        id<EligibilityQuery> query = [(id<EligibilityQuery>)[cls alloc] initWithDomain:domain error:&error];
+        if (!query || error) return nil;
+        return eligibilityResult(domain, 0, query.answer);
+    }
+    int (*readAnswer)(uint64_t, uint64_t *, void *, void *, void *) =
+        codeExport(library, "os_eligibility_get_domain_answer");
+    if (!readAnswer) return nil;
+    uint64_t answer = 0;
+    int status = readAnswer(domain, &answer, NULL, NULL, NULL);
+    return eligibilityResult(domain, status, answer);
+}
+
+static NSDictionary *isolatedGate(NSString *name) {
+    NSTask *task = [NSTask new];
+    task.executableURL = NSBundle.mainBundle.executableURL;
+    if (!task.executableURL) return nil;
+    task.arguments = @[@"--notification-gate", name];
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask *child) {
+        (void)child;
+        dispatch_semaphore_signal(done);
+    };
+    if (![task launchAndReturnError:NULL]) return nil;
+    // Five sequential probes fit inside the settings helper's 15s budget.
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) {
+        if (task.running) kill(task.processIdentifier, SIGKILL);
+        return nil;
+    }
+    if (task.terminationStatus || task.terminationReason != NSTaskTerminationReasonExit) return nil;
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [result isKindOfClass:NSDictionary.class] ? result : nil;
+}
+
+static void notificationPolicy(NSMutableDictionary *report) {
     char build[128] = {0};
     size_t size = sizeof(build);
     if (sysctlbyname("kern.osversion", build, &size, NULL, 0) == 0)
         report[@"os_build"] = @(build);
-    // C exports have no runtime type encoding. Invoke only on the host ABI
-    // inspected in this project; other builds can still use ObjC getters.
-#if defined(__x86_64__)
-    bool inspected = !strcmp(build, "25G332");
-#else
-    bool inspected = false;
-#endif
-    report[@"notification_gate_abi_supported"] = @(inspected);
     Boolean present = false;
     Boolean allowed = CFPreferencesGetAppBooleanValue(CFSTR("allowiPhoneMirroring"),
         CFSTR("com.apple.applicationaccess"), &present);
     report[@"mirroring_policy_explicit"] = @((bool)present);
     // The inspected notification implementation permits an absent preference.
     if (present) report[@"mirroring_policy_allowed"] = @((bool)allowed);
-    if (!inspected) return;
-    void *framework = dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications",
-                             RTLD_LAZY | RTLD_LOCAL);
+
     NSMutableDictionary *flags = [NSMutableDictionary dictionary];
-    for (NSString *name in @[@"UNCOneness", @"UNCDaemonEnabled", @"UNCRemoteServicesNeeded"]) {
-        bool (*getter)(void) = framework ? dlsym(framework, name.UTF8String) : NULL;
-        if (getter) flags[name] = @(getter());
+    for (NSString *name in notificationFlags()) {
+        id value = isolatedGate(name)[@"flag"];
+        if (value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) flags[name] = value;
     }
     report[@"notification_feature_flags"] = flags;
-    void *eligibility = dlopen("/usr/lib/system/libsystem_eligibility.dylib", RTLD_LAZY | RTLD_LOCAL);
-    int (*answerGetter)(uint64_t, uint64_t *, void *, void *, void *) = eligibility ?
-        dlsym(eligibility, "os_eligibility_get_domain_answer") : NULL;
-    if (answerGetter) {
-        uint64_t answer = 0;
-        // Domain 27 is the domain read by RemoteNotificationsProperties on
-        // 25G332. Preserve the answer instead of inventing enum names.
-        int status = answerGetter(27, &answer, NULL, NULL, NULL);
-        report[@"notification_eligibility"] = @{@"domain":@27, @"status":@(status),
-            @"answer_raw":@(answer), @"gate_passes":@((bool)(status == 0 && (answer == 1 || answer == 4)))};
-    }
+    NSDictionary *eligibility = isolatedGate(@"eligibility-query") ?: isolatedGate(@"eligibility-answer");
+    if (eligibility) report[@"notification_eligibility"] = eligibility;
+    report[@"notification_gate_abi_supported"] =
+        @((bool)(flags.count == notificationFlags().count && eligibility[@"gate_passes"] != nil));
 }
 
 static NSArray *methods(Class cls) {
@@ -65,6 +151,14 @@ static NSArray *methods(Class cls) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--notification-gate")) {
+        @autoreleasepool {
+            NSDictionary *result = probeGate(@(argv[2]));
+            if (!result) return 1;
+            NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
+            return json.length && fwrite(json.bytes, 1, json.length, stdout) == json.length ? 0 : 1;
+        }
+    }
     bool readSettings = argc == 2 && strcmp(argv[1], "--settings") == 0;
     bool launchMetadata = argc == 2 && strcmp(argv[1], "--launch-metadata") == 0;
     bool remoteAppCount = argc == 2 && strcmp(argv[1], "--remote-app-count") == 0;
@@ -143,7 +237,7 @@ int main(int argc, char **argv) {
         }
         report[@"classes"] = classes;
         if (readSettings) {
-            notificationGates(report);
+            notificationPolicy(report);
             // Exact signatures are checked before calling the private getters.
             // Keep the raw enum: a settings value alone does not prove delivery.
             Class cls = NSClassFromString(@"UNNotificationSettingsCenter");
