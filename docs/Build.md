@@ -97,10 +97,10 @@ The fallback is not a general replacement for an iPhoneOS SDK.
 The endpoint is signed on the phone during [Bridge setup](Setup.md) using `ldid`
 and `config/endpoint.plist`.
 
-The endpoint's [keystore loader](KeyStore.md) keeps normal symbol lookup first
-and tries the verified build-specific map only for missing functions. On iOS 15,
-it also searches loaded image tables and UUID-matched dyld cache symbol data.
-All paths use the same endpoint source, typed API and build command.
+The endpoint's [keystore loader](KeyStore.md) checks exports first. On iOS 15,
+it resolves missing functions using loaded images and symbol data from the
+active dyld cache. The bridge can reuse a local index after validating it
+against the running cache and images.
 
 ## Checks
 

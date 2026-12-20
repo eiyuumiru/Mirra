@@ -1,13 +1,44 @@
+import os
 from pathlib import Path
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from deployment import compiler_flags, verify_macos_binary, verify_app
+from deployment import ARCHITECTURE, build_rust, compiler_flags, rust_environment, verify_macos_binary, verify_app
+
+
+class RustBuildTests(unittest.TestCase):
+    def test_remapping_preserves_flags_and_paths_with_spaces(self):
+        root = Path('/source checkout')
+        for supplied, expected in [({'RUSTFLAGS': '-C opt-level=s'}, ['-C', 'opt-level=s']),
+                                   ({'CARGO_ENCODED_RUSTFLAGS': '-L\x1f/path with spaces'}, ['-L', '/path with spaces'])]:
+            with self.subTest(supplied=supplied), patch.dict(os.environ, supplied, clear=True):
+                env = rust_environment('sdk', 'target', root / 'target', {root: '.'})
+                self.assertEqual(env['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'),
+                                 [*expected, '--remap-path-prefix=/source checkout=.'])
+
+    def test_stale_workspace_or_dependency_paths_block_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace = root / 'source'
+            cache = root / 'custom cache'
+            built = workspace / 'target' / (ARCHITECTURE + '-apple-darwin') / 'release/mirra-cli'
+            built.parent.mkdir(parents=True)
+            output = root / 'published'
+            output.write_bytes(b'previous')
+            with patch.dict(os.environ, CARGO_HOME=str(cache)), patch('deployment.subprocess.run'), \
+                    patch('deployment.verify_macos_binary'):
+                for path in (workspace / 'target', cache / 'registry'):
+                    built.write_bytes(os.fsencode(path / 'private'))
+                    with self.assertRaisesRegex(ValueError, 'local Rust'):
+                        build_rust(workspace / 'Cargo.toml', output, sdk='test')
+                    self.assertEqual(output.read_bytes(), b'previous')
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'Requires the macOS linker')
@@ -29,6 +60,16 @@ class DeploymentTargetTests(unittest.TestCase):
         binary = self.build('sequoia', compiler_flags())
         self.assertEqual(verify_macos_binary(binary),
                          {'architecture': 'x86_64', 'minimum_macos': '15.0'})
+
+    def test_openssl_defines_cannot_embed_build_directories(self):
+        self.source.write_text('#include <stdio.h>\nint main(void) { puts(ENGINESDIR); puts(MODULESDIR); }\n')
+        with patch.dict(os.environ, CFLAGS_test_target='-Werror'):
+            env = rust_environment('sdk', 'test-target', self.root, {})
+        flags = shlex.split(env['CFLAGS_test_target'])
+        self.assertIn('-Werror', flags)
+        binary = self.build('paths', [*flags, f'-DENGINESDIR="{self.root}/engines"',
+                                      f'-DMODULESDIR="{self.root}/modules"'])
+        self.assertEqual(subprocess.check_output([binary], text=True).splitlines(), [os.devnull, os.devnull])
 
     def test_newer_binary_cannot_be_packaged_as_sequoia(self):
         binary = self.build('newer', ['-target', 'x86_64-apple-macos26.0'])

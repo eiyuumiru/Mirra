@@ -12,8 +12,8 @@ AVConference imports `_VCPDecompressionSessionCreate` from VideoProcessing and
 VideoProcessing exports it. The host profile records both UUIDs and these two
 checks as `binaries`.
 
-The decision is logged as `verification`. A matching symbol link is
-`unverified` until a live stream is tested. A missing or unreadable link is
+The `verification` field records a matching symbol link as `unverified`.
+Live stream results are reported separately. A missing or unreadable link is
 `incompatible`, even on a previously tested build. In that case `auto` uses
 the normal route and explicit `no_fls` reports the missing ABI evidence.
 
@@ -23,9 +23,8 @@ options pass through unchanged. The hook validates its arguments and passes
 through on anything unexpected, logging `skipped=<reason>`. If the adapted create
 call fails, it retries with the original specification and logs `fallback=1`.
 The selected policy and actual decoder results are recorded in the logs.
-Non-Intel hosts use the normal route. This includes macOS 15 unless its binaries
-pass the same check: accepting a host's media interfaces alone does not enable
-the hook.
+Automatic selection uses the normal route on non-Intel hosts. Intel Macs
+running macOS 15 must pass the same decoder checks as those running macOS 26.
 
 If automatic setup cannot unload AVConference, Mirra restores and verifies
 Apple's original service before continuing with the normal decoder. The logs
@@ -39,7 +38,7 @@ The advanced `host.decoder_route` setting accepts:
 
 | Value | Behavior |
 | --- | --- |
-| `auto` | Handle Display P3/FLS H.264 streams when AVConference imports the interposed call |
+| `auto` | Handle Display P3/FLS H.264 streams when both framework checks pass on Intel |
 | `normal` | Use the normal decoder route |
 | `no_fls` | Remove `NegotiationDetails` for all H.264 streams; fails on a host whose binaries are incompatible |
 

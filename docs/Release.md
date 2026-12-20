@@ -3,13 +3,26 @@
 `VERSION` supplies the release version. `config/release.json` supplies internal
 bundle metadata and the repository URL. Package filenames use that version.
 
-The release version is **0.2.1**. Its changes are recorded in the
-[changelog](../CHANGELOG.md#021). Local packages can be built and staged for
-review; tagging and publication are separate steps.
+The release version is **0.2.2** (build **37**). See the
+[changelog](../CHANGELOG.md#022) and [upgrade steps](Installation.md#update-the-app).
+All six Rust crates inherit the app version from `rust/Cargo.toml`.
+
+| Component | v0.2.1 | v0.2.2 |
+| --- | --- | --- |
+| Mac support revision | 55 | 56 |
+| Mirra Bridge revision | 2 | 4 |
+| Support package schema | 5 | 5 |
+| Bridge protocol | 2 | 2 |
+
+Bridge revision 4 build 1 ships both arm64 and arm64e Settings slices.
+Mirra compares the revision first, then the build. A missing build counts as
+zero so earlier installations of revision 4 can receive the corrected pane.
 
 ## Prepare
 
 - Update the changelog and compatibility documentation for the change.
+- Check the support and bridge revisions in Python and Rust. The endpoint
+  compiler takes its bridge revision and build from `scripts/bridgeclient.py`.
 - Run relevant source and native checks, plus device tests for runtime changes.
 - Record the host's SIP configuration with live test results. Fully enabled SIP
   is currently unsupported; use disabled or compatible partially enabled SIP.
@@ -28,18 +41,18 @@ The command creates `Mirra-v<version>.dmg` under `dist/app` and prints its SHA-2
 Stage the selected DMG under `dist/v<version>/` alongside `SHA256SUMS` and
 `RELEASE-NOTES.md`, following the v0.1.0 release layout. Keep internal build
 numbers out of release asset names. The internal bundle number advances once
-per release: v0.1.0 uses 31, v0.1.1 uses 32, v0.1.2 uses 33, v0.1.3 uses 34, v0.2.0 uses 35 and v0.2.1 uses 36.
+per release. Versions 0.1.0 through 0.1.3 used 31 through 34, and versions
+0.2.0 through 0.2.2 use 35 through 37.
 
 ## Release signing
 
-The local v0.2.1 build uses ad-hoc signing and is not notarized. It has not
-been published by the build or verification commands.
-
-The v0.2.1 distribution uses a persistent self-signed certificate. It is not an
-Apple Developer ID and the app is not notarized. Signature verification checks
-integrity; it does not establish Apple trust or guarantee that Gatekeeper will
-retain an earlier approval. Keep the certificate's private key and keychain
-password outside the repository and release assets.
+The local v0.2.2 build uses ad-hoc signing and is not notarized.
+The v0.2.1 distribution used a persistent self-signed certificate. Signature
+verification checks integrity. Apple trust and Gatekeeper approval require
+separate checks. Record the signing identity and notarization status of the
+final DMG in its release notes.
+Keep the certificate's private key and keychain password outside the repository
+and release assets.
 
 `make package` produces an ad-hoc signed local build. For the self-signed
 distribution, run `make app`, sign every bundled macOS binary with the selected

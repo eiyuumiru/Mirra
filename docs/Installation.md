@@ -27,11 +27,11 @@ csrutil status
 
 ## macOS security prompts
 
-The v0.2.1 download is signed with Mirra's self-signed certificate. It is not
-signed with an Apple Developer ID and is not notarized. Self-signing provides a
-consistent signing identity, but does not establish Apple trust or guarantee
-that macOS will retain a previous approval after an update. Local builds use
-ad-hoc signing.
+Check the release notes for the signing and notarization status of your DMG.
+The v0.2.1 release used Mirra's self-signed certificate and lacked Apple
+notarization. Self-signing provides a consistent signing identity, but does
+not establish Apple trust or guarantee that macOS will retain a previous
+approval after an update. Local builds use ad-hoc signing.
 
 If macOS blocks a trusted copy, **System Settings → Privacy & Security** may offer
 **Open Anyway** after an attempted launch. Follow
@@ -43,7 +43,7 @@ do not disable Gatekeeper globally.
 Apple's [Library Validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
 checks libraries inside the receiving app. Approving Mirra at first launch
 does not give its libraries Apple's platform identity. The v0.2.1 disk image
-uses the Mirra certificate for the app and its adapters. A missing Team ID
+used the Mirra certificate for the app and its adapters. A missing Team ID
 alone cannot tell you whether macOS rejected them.
 
 On the [Mac in issue #9](https://github.com/eiyuumiru/Mirra/issues/9), the kernel
@@ -89,10 +89,20 @@ Quit Mirra, open the new DMG and drag Mirra.app to Applications, replacing the
 earlier copy when Finder asks. Eject the image and open the updated app. Keep
 one installed copy to avoid duplicate Launchpad entries.
 
-Saved setup and logs live separately in Application Support. When offered,
-**Update and connect** updates background support using the existing bridge,
-keys and certificate. Command-line service updates are described in
-[Background support](Service.md).
+Saved setup and logs live separately in Application Support. When upgrading
+from v0.2.1 to v0.2.2, check both the Mac and the bridge iPhone.
+
+1. On the Mac, choose **Update and Connect** in Setup or **Update Support**
+   in Settings. Mirra refreshes the background service and adapters using
+   your saved bridge profile.
+2. If Mirra offers **Update Bridge**, use a Mac with saved, verified SSH
+   access to the bridge. The phone service restarts and keeps the pairing
+   token, certificate and saved Macs. On a Mac paired by token alone, choose
+   **Refresh Status** in Settings after the other Mac finishes the update.
+
+See [Background support](Service.md) for command-line updates. The optional
+[OCLP wireless rebuild](Media.md#building-the-oclp-wrapper-for-issue-9) is a
+separate procedure for maintainers.
 
 ## Troubleshooting
 

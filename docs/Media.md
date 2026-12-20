@@ -88,6 +88,9 @@ library versions from the wrapper. It builds for Mirra's shared Intel deployment
 target and signs the result ad hoc. Changes to unrelated instructions, method
 encodings, field layouts, imports, exports or re-exports abort the entire copy.
 A different compiler may emit different instructions and fail this check.
+Use the default linker settings. With classic fixups (`-no_fixup_chains`),
+the builder can reject valid imports or a valid `RemoteScreen` string after
+another constant. If validation fails, the builder discards the staged copy.
 
 The offline test compares each selected wireless set with a fresh build.
 It loads each wrapper and its original libraries in a sandboxed consumer,
@@ -179,16 +182,16 @@ requires SIP disabled or a compatible partially enabled configuration on the
 macOS host; fully enabled SIP is currently unsupported. See
 [SIP configuration](Installation.md#system-integrity-protection-sip).
 
-The report distinguishes the tested reference from experimental hosts. Matching
-symbols and method signatures do not prove private C-function behavior or a
-working connection. New configurations still require live validation.
+The inspector sets `compatible` from the host and interface checks. It leaves
+`native_mirroring_verified` at `null` on every build. Confirm authentication,
+video, audio and input in a live session.
 
 The adapter repeats its interface checks before installing hooks. See
 [Compatibility](../README.md#compatibility) for the accepted host and app versions.
 
 Supporting another build requires reviewing function signatures and ownership,
 checking socket binds and listener cancellation, and testing a connected media
-session. Changing the accepted build string alone is insufficient.
+session.
 
 ## Validation
 

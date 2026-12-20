@@ -10,7 +10,7 @@ A native macOS companion for Apple's iPhone Mirroring on Hackintosh.
 
 [Get started](#get-started) · [Compatibility](#compatibility) · [Screenshots](#screenshots) · [Build](#build-from-source) · [Documentation](#documentation)
 
-**Experimental · v0.2.1 · Intel-based Macs**
+**Experimental · v0.2.2 · Intel-based Macs**
 
 <p>
   <a href="https://ko-fi.com/eiyuumiru"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Mirra on Ko-fi"></a>
@@ -77,8 +77,9 @@ Check [host compatibility](#compatibility), including the
    enabled. Open Apple's **iPhone Mirroring** directly, or choose **Connect**
    in Mirra, and complete Apple's authentication.
 
-The app includes Python and its helpers. For macOS security prompts and update
-instructions, see [Installation](docs/Installation.md).
+The app includes Python and its helpers. Upgrading from v0.2.1? Follow the
+[update steps](docs/Installation.md#update-the-app) for background support on
+the Mac and Mirra Bridge on the phone.
 
 The sidebar provides **Setup**, **Settings** for service and appearance controls,
 and **Logs** for diagnostics.
@@ -156,6 +157,7 @@ GitHub's **Source code** downloads provide the source for each tagged release.
 | iPhone not found | Target lock state, proximity, Wi-Fi, Bluetooth and Apple Account |
 | Bridge ready but Mirroring fails | Apple's connection error and logs from the same attempt |
 | macOS blocked Mirroring support | [Library Validation and host compatibility](docs/Installation.md#macos-blocked-mirroring-support) |
+| `wifip2pd` reports an `NSDate` instead of an `NSString` | [AWDL reservation logs](docs/Media.md#awdl-reservation-type-errors) |
 | Blank or interrupted video | Wi-Fi/AWDL, decoder logs and [decoder compatibility](docs/Decoder.md) |
 | Duplicate Launchpad entries | Keep one installed app and archive development copies |
 

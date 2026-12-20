@@ -26,20 +26,44 @@ def swift_flags(sdk=None):
     return ['-target', target, '-sdk', sdk]
 
 
+def rust_environment(sdk, triple, target_dir, remap):
+    env = {**os.environ, 'SDKROOT': sdk, 'MACOSX_DEPLOYMENT_TARGET': MINIMUM_MACOS, 'CARGO_TARGET_DIR': str(target_dir)}
+    # Rust embeds file names in panic locations even when debug symbols are stripped.
+    # Cargo's encoded format keeps a path containing spaces in one argument.
+    flags = env.get('CARGO_ENCODED_RUSTFLAGS')
+    if flags is None:
+        flags = '\x1f'.join(env.get('RUSTFLAGS', '').split())
+    mappings = [f'--remap-path-prefix={path}={alias}' for path, alias in remap.items()]
+    env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(filter(None, [flags, *mappings]))
+    # Vendored OpenSSL builds without loadable modules, but its default search
+    # paths still point inside Cargo's output directory. Override those macros
+    # after Configure's defines. Keep explicit runtime overrides available.
+    cflags = 'CFLAGS_' + triple.replace('-', '_')
+    for macro in ('ENGINESDIR', 'MODULESDIR'):
+        flag = f'-Wp,-U{macro},-D{macro}=\\"{os.devnull}\\"'
+        env[cflags] = (env.get(cflags, '') + ' ' + flag).strip()
+    # Cargo runs inside the Python recipe without make's jobserver descriptors.
+    for name in ('MAKEFLAGS', 'MFLAGS', 'CARGO_MAKEFLAGS'):
+        env.pop(name, None)
+    return env
+
+
 def build_rust(manifest, output, sdk=None):
-    """Build the mirra-cli binary of the Rust workspace at `manifest` and copy it to `output`."""
+    """Build the mirra-cli binary of the Rust workspace and copy it to the app build."""
     _, _, _, sdk, _ = compiler_flags(sdk)
     manifest = Path(manifest).resolve()
     target_dir = manifest.parent / 'target'
     triple = ARCHITECTURE + '-apple-darwin'
-    env = {**os.environ, 'SDKROOT': sdk, 'MACOSX_DEPLOYMENT_TARGET': MINIMUM_MACOS, 'CARGO_TARGET_DIR': str(target_dir)}
-    # Cargo runs inside the Python recipe without make's jobserver descriptors.
-    for name in ('MAKEFLAGS', 'MFLAGS', 'CARGO_MAKEFLAGS'):
-        env.pop(name, None)
+    cargo_home = Path(os.environ.get('CARGO_HOME') or Path.home() / '.cargo').absolute()
+    remap = {manifest.parent: '.', cargo_home: 'cargo', cargo_home.resolve(): 'cargo'}
+    env = rust_environment(sdk, triple, target_dir, remap)
     subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', str(manifest),
                     '-p', 'mirra-cli', '--target', triple], env=env, check=True)
     built = target_dir / triple / 'release' / 'mirra-cli'
     verify_macos_binary(built)
+    binary = built.read_bytes()
+    if any(os.fsencode(path) + b'/' in binary for path in remap):
+        raise ValueError('mirra-cli contains a local Rust workspace or dependency path')
     shutil.copyfile(built, output)
     os.chmod(output, 0o755)
 

@@ -58,9 +58,11 @@ make features
 python3 scripts/features.py --json
 ```
 
-It reports the available notification settings and phone-app catalog. Missing
-or incompatible queries return unknown status. A readable setting or catalog
-does not establish notification delivery or app launching.
+The JSON report includes notification settings, the phone-app catalog and
+`local_gate_observations`. Mirra probes feature flags and eligibility in
+separate processes with a timeout. If `notification_gate_abi_supported` is
+false, some queries were unavailable or inconclusive. Treat missing values
+as unknown. Verify delivery with a real notification from the phone.
 
 Remote app placeholders contain launch metadata rather than runnable Mac
 executables. Test phone-app launching through Apple's Spotlight or notification

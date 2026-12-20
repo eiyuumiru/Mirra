@@ -27,11 +27,11 @@ but does not verify every Mirroring discovery or authentication operation.
 
 | Configuration | Current boundary |
 | --- | --- |
-| Intel macOS 15 Sequoia | Experimental. Accepted only when the required interfaces match; the Tahoe-specific decoder hook remains off in automatic mode |
+| Intel macOS 15 Sequoia | Experimental. Requires matching media interfaces. Automatic decoder selection checks the same framework link as on Tahoe |
 | Intel macOS 26 Tahoe | The inspected `25G332` configuration is the reference; other builds require interface and live connection validation |
 | Newer macOS builds | Version acceptance is not a support guarantee; private implementation changes can require new investigation |
 | Apple silicon or macOS earlier than 15 | Outside the current Intel host implementation |
-| OCLP hosts | The guarded RemoteScreen stub repair addresses the reported constant-return failure; it does not repair every root-patched graphics or radio stack |
+| OCLP hosts | The [RemoteScreen repair](Media.md#oclp-remotescreen-service-repair) requires the media adapter to load. Check [Library Validation](Installation.md#macos-blocked-mirroring-support) if macOS blocks it |
 | SIP fully enabled | Currently unsupported; see [Installation](Installation.md#system-integrity-protection-sip) |
 | SIP disabled or partially enabled | Native support still needs usable injection and launch permissions; a general SIP status is not a complete permission test |
 | SMBIOS variants, including iMac19,1 and iMac20,x | Model identification alone cannot establish graphics, radio or authentication compatibility. A T2-era SMBIOS does not supply physical T2 hardware |
@@ -52,10 +52,10 @@ driver stack; it should preserve a working configuration for comparison.
 | Other community accelerators, software rendering or unsupported GPUs | Unverified. A Metal device name, decoder session or claimed hardware property alone does not prove usable Mirroring output |
 
 Mirra's decoder hook addresses the Display P3/FLS creation failure inspected on
-`25G332`. It loads on Intel hosts whose AVConference imports the interposed
-decoder call, preserves compressed samples
-and stream metadata, and applies only to the selected supported policy. See [Decoder](Decoder.md) for exact matching
-and restoration behavior. A small Baseline frame does not exercise this path.
+`25G332`. On every Intel build, Mirra checks that AVConference imports the
+decoder call from VideoProcessing and that VideoProcessing exports it. The hook
+preserves compressed samples and stream metadata. A small Baseline frame does
+not exercise this path. See [Decoder](Decoder.md) for matching and restoration.
 
 Graphics configuration belongs to the GPU/patch project's supported OS and
 hardware instructions. Mirra does not install drivers or infer a repair from a

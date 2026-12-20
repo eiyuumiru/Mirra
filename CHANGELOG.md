@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.2
+
+- Report **macOS blocked Mirroring support** when Library Validation rejects
+  an adapter in the current support session. Connect checks recent kernel logs
+  before another launch. Update Bridge stays available to Macs with verified
+  SSH access during a rejection. See [issue #9](docs/Installation.md#macos-blocked-mirroring-support).
+- Resolve locally loaded WiFiPeerToPeer exports and guard the RemoteScreen
+  identifier during both AWDL reservation and configuration. Add diagnostics
+  for the [type mismatch in issue #10](docs/Media.md#awdl-reservation-type-errors).
+- Add a [source tool and offline checks](docs/Media.md#building-the-oclp-wrapper-for-issue-9)
+  for rebuilding affected OCLP Modern Wireless wrappers with a string export.
+  Deploying a rebuilt wireless payload requires a separate OCLP update.
+- Check the active AVConference import and VideoProcessing export on every
+  Intel build. Report live media interfaces and isolate notification policy
+  queries so an unavailable probe leaves the other diagnostics usable.
+- Resolve missing iOS 15 keystore functions from the running images and dyld
+  cache. Revalidate saved symbol records against the active cache on restart.
+  Show the active Wi-Fi interface's IPv4 address in Mirra Bridge settings.
+- Check required keystore functions before installing a bridge update and
+  after restarting it. Attempt to restore the previous executable if the
+  restarted service fails verification.
+- Refresh the Mirra Bridge icon and Settings pane during installation and
+  updates on phones with PreferenceLoader. Select arm64 or arm64e to match
+  the phone’s Settings app. Show the running bridge revision and reveal
+  the pairing token on demand.
+
+Upgrading from v0.2.1 refreshes Mac support to revision 56 and offers Mirra
+Bridge revision 4 through verified SSH. See [Update the app](docs/Installation.md#update-the-app).
+
+Local validation passed 453 Python tests, 417 Rust workspace tests, the
+separate Rust decoder profile probe, 43 Swift interface checks and 133 endpoint
+protocol scenarios. Both affected PatcherSupportPkg 2.0.10 wrappers passed
+offline reservation and secure coding checks. Live Mirroring on a patched Mac
+and the updated iOS 15 resolver on a physical bridge still need verification.
+
 ## 0.2.1
 
 - Select the decoder compatibility route from the installed AVConference and

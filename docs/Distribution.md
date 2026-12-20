@@ -31,8 +31,9 @@ is created under `dist/app`. It contains Mirra.app and an Applications shortcut.
 The app includes compiled helpers, a Python runtime and upstream notices, but
 no saved bridge credentials.
 
-The v0.2.1 download uses Mirra's self-signed certificate. Local builds use ad-hoc
-signing. Neither is notarized. See [macOS security prompts](Installation.md#macos-security-prompts).
+Local builds use ad-hoc signing. The v0.2.1 release used Mirra's self-signed
+certificate. Check the selected release's notes for the signing and notarization
+status of its DMG. See [macOS security prompts](Installation.md#macos-security-prompts).
 
 The packager checks the app signature before and after staging and verifies
 that every bundled macOS binary supports the declared macOS 15.0 minimum. It
