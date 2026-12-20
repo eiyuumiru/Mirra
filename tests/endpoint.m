@@ -191,7 +191,13 @@ int main(void) {
             (void *)keys.remote_session != (void *)fake_fallback || keys.reset_session) return 11;
         if (!check_generation()) return 12;
         if (!check_saved_pairing_cleanup()) return 13;
-        puts("{\"cases\":23,\"passed\":true,\"real_aks_accessed\":false}");
+        struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(0xc0000201)};
+        struct ifaddrs wifi = {.ifa_name = "en7", .ifa_flags = IFF_UP, .ifa_addr = (struct sockaddr *)&address};
+        if (![ipv4_address(&wifi, "en7") isEqual:@"192.0.2.1"]) return 14;
+        if (ipv4_address(&wifi, "en0").length || ipv4_address(&wifi, NULL).length) return 15;
+        wifi.ifa_flags = 0;
+        if (ipv4_address(&wifi, "en7").length) return 16;
+        puts("{\"cases\":26,\"passed\":true,\"real_aks_accessed\":false}");
     }
     return 0;
 }

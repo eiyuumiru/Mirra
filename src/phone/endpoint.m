@@ -1667,20 +1667,34 @@ static NSData *pre_shared_key(NSString *token) {
     return key;
 }
 
-__attribute__((unused)) static NSString *wifi_address(void) {
-    struct ifaddrs *list = NULL;
-    if (getifaddrs(&list) != 0) return @"";
-    NSString *found = @"";
-    for (struct ifaddrs *item = list; item; item = item->ifa_next) {
+__attribute__((unused)) static NSString *ipv4_address(const struct ifaddrs *list, const char *name) {
+    if (!name) return @"";
+    for (const struct ifaddrs *item = list; item; item = item->ifa_next) {
         if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET || !(item->ifa_flags & IFF_UP)) continue;
-        if (strcmp(item->ifa_name, "en0")) continue;
+        if (!item->ifa_name || strcmp(item->ifa_name, name)) continue;
         char text[INET_ADDRSTRLEN] = {0};
         const struct sockaddr_in *address = (const struct sockaddr_in *)(const void *)item->ifa_addr;
-        if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text))) { found = @(text); break; }
+        if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text))) return @(text);
     }
+    return @"";
+}
+
+#if TARGET_OS_IPHONE && !defined(MIRRA_NO_PREFERENCES)
+static nw_path_t wifi_path;
+
+static NSString *wifi_address(void) {
+    struct ifaddrs *list = NULL;
+    if (!wifi_path || getifaddrs(&list) != 0) return @"";
+    __block NSString *found = @"";
+    nw_path_enumerate_interfaces(wifi_path, ^bool(nw_interface_t interface) {
+        if (nw_interface_get_type(interface) != nw_interface_type_wifi) return true;
+        found = ipv4_address(list, nw_interface_get_name(interface));
+        return !found.length;
+    });
     freeifaddrs(list);
     return found;
 }
+#endif
 
 __attribute__((unused)) static NSString *service_status(void) {
     if (!bridge_available) return @"Keystore unavailable";
@@ -2171,6 +2185,15 @@ static int serve(NSString *directory, int port) {
     dispatch_source_set_event_handler(refresh, ^{ publish_preferences(); });
     dispatch_resume(refresh);
 #if TARGET_OS_IPHONE && !defined(MIRRA_NO_PREFERENCES)
+    nw_path_monitor_t monitor = nw_path_monitor_create_with_type(nw_interface_type_wifi);
+    if (monitor) {
+        nw_path_monitor_set_queue(monitor, bridge_queue);
+        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+            wifi_path = path;
+            publish_preferences();
+        });
+        nw_path_monitor_start(monitor);
+    }
     // The Settings entry asks to remove a saved Mac through this notification.
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
         forget_notification, CFSTR("com.mirra.bridge.forget"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -2190,6 +2213,10 @@ static int serve(NSString *directory, int port) {
     // to the main queue during certificate issuance.
     CFRunLoopRun();
     dispatch_sync(bridge_queue, ^{
+#if TARGET_OS_IPHONE && !defined(MIRRA_NO_PREFERENCES)
+        if (monitor) nw_path_monitor_cancel(monitor);
+        wifi_path = nil;
+#endif
         dispatch_source_cancel(refresh);
         nw_listener_cancel(listener);
         for (NSMutableDictionary *bridge in bridge_open_sessions) close_bridge_session(bridge, &bridge_keys);
