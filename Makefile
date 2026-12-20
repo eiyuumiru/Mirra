@@ -138,9 +138,17 @@ media: awdl-service $(BUILD)/media.dylib $(BUILD)/inspector $(BUILD)/mediaprobe 
 $(BUILD)/awdl-service: tests/awdl-service.m src/mirroring/awdl-service.m src/mirroring/awdl-service.h $(BUILD)/.host-target | $(BUILD)/.dir
 	xcrun clang $(HOST_FLAGS) -fobjc-arc -Wall -Wextra -Werror -framework Foundation -Wl,-exported_symbol,_AWDLTrafficRegistrationServiceRemoteScreen "$<" -o "$@"
 
+$(BUILD)/awdl-fixture.dylib: tests/awdl-fixture.m $(BUILD)/.host-target | $(BUILD)/.dir
+	xcrun clang $(HOST_FLAGS) -dynamiclib -fobjc-arc -Wall -Wextra -Werror -framework Foundation "$<" -o "$@"
+
+$(BUILD)/awdl-lookup: tests/awdl-lookup.m src/mirroring/awdl-service.m src/mirroring/awdl-service.h $(BUILD)/.host-target | $(BUILD)/.dir
+	xcrun clang $(HOST_FLAGS) -fobjc-arc -Wall -Wextra -Werror -framework Foundation "$<" -o "$@"
+
 .PHONY: awdl-service
-awdl-service: $(BUILD)/awdl-service
+awdl-service: $(BUILD)/awdl-service $(BUILD)/awdl-lookup $(BUILD)/awdl-fixture.dylib
 	$(BUILD)/awdl-service
+	$(BUILD)/awdl-lookup "$(BUILD)/awdl-fixture.dylib" local
+	$(BUILD)/awdl-lookup "$(BUILD)/awdl-fixture.dylib" unloaded
 
 keystore: $(BUILD)/keyprobe $(BUILD)/endpointprobe
 	python3 tests/checkkeystore.py

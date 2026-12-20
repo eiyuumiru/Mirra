@@ -30,6 +30,18 @@ static unsigned checks, releases, calls;
 - (int)initForService:(int)service { return service; }
 @end
 
+// An incompatible configuration must not prevent the reservation repair.
+@interface AWDLTrafficRegistrationConfiguration : NSObject
+- (instancetype)initWithUniqueIdentifier:(id)identifier peerAddress:(int)peer;
+@end
+@implementation AWDLTrafficRegistrationConfiguration
+- (instancetype)initWithUniqueIdentifier:(id)identifier peerAddress:(int)peer {
+    (void)identifier;
+    (void)peer;
+    return [super init];
+}
+@end
+
 __attribute__((naked, noinline, used)) void AWDLTrafficRegistrationServiceRemoteScreen(void) {
     __asm__(".byte 0x55,0x48,0x89,0xe5,0x31,0xc0,0x5d,0xc3");
 }
@@ -53,8 +65,12 @@ int main(void) {
         CHECK(!install_repair(target, &stock));
         CHECK(!install_repair(target, other_stub));
         CHECK(class_getMethodImplementation(target, selector) == before);
+        Class configuration = [AWDLTrafficRegistrationConfiguration class];
+        SEL identifier = @selector(initWithUniqueIdentifier:peerAddress:);
+        IMP configuration_before = class_getMethodImplementation(configuration, identifier);
         CHECK(MirraRepairAWDLService());
         CHECK(MirraRepairAWDLService()); // Idempotent; no recursive IMP.
+        CHECK(class_getMethodImplementation(configuration, identifier) == configuration_before);
         CHECK(class_getMethodImplementation(parent, selector) == before);
         CHECK(!install_repair(parent, AWDLTrafficRegistrationServiceRemoteScreen));
         // Preserve init ownership even for a value that would crash on retain.

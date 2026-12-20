@@ -233,6 +233,8 @@
     "src/tools/inspect.m",
     "tests/InterfaceChecks.swift",
     "tests/authorization.m",
+    "tests/awdl-fixture.m",
+    "tests/awdl-lookup.m",
     "tests/awdl-service.m",
     "tests/bridgefixture.py",
     "tests/certificate.m",

@@ -58,11 +58,38 @@ iMac startup failure has the same cause. Mirra chooses `no_fls` automatically
 for Intel `25G332`;
 see [Decoder compatibility](Decoder.md) for unload failure and fallback behavior.
 
+## AWDL reservation type errors
+
+[Issue #10](https://github.com/eiyuumiru/Mirra/issues/10) reports an `NSDate`
+where `wifip2pd` requires an `NSString` for
+`AWDLTrafficRegistrationConfiguration.uniqueIdentifierKey`. In the
+[Sequoia wireless payload](https://github.com/dortania/PatcherSupportPkg/tree/1.9.7/Universal-Binaries/13.7.2-24/System/Library/PrivateFrameworks/WiFiPeerToPeer.framework/Versions/A),
+the reservation uses its service as the configuration identifier. On Intel,
+the stub bytes can resemble a tagged object that survives a copy. The
+reporter's installed framework and the original identifier are unconfirmed.
+
+Mirra checks the framework's own exports when the global lookup misses. This
+covers local loading and resolves the service before the first reservation.
+When the known stub and reservation ABI match, Mirra also checks
+`initWithUniqueIdentifier:peerAddress:` in the same image. This second check
+requires the exact method signature and replaces only the same eight-byte
+value. Genuine dates and peer addresses pass through unchanged.
+
+For a failed connection, compare these entries from the same attempt.
+
+| Log entry | Meaning |
+| --- | --- |
+| Library Validation rejected a Mirra library | Check [host compatibility](Installation.md#macos-blocked-mirroring-support) first. |
+| `oclp_remote_screen_service_repaired=1` | The reservation repair was installed. |
+| `oclp_remote_screen_replaced=reservation` or `=configuration` | That initializer received the exact bad value and substituted the string. |
+| `wifip2pd` still reports an `NSDate` | Include the event order, Mirra version, OS build and Wi-Fi patch version when reporting. This message alone cannot identify the sender. |
+
 `make awdl-service` checks the public class and exported-symbol lookup with local
 fixture classes, including stock paths, mismatched code and ABI, repeated
 installation, inherited methods, argument preservation and object lifetime.
-The fixtures reject the previous underscored lookup. They do not launch Apple's
-app or verify a connection on an OCLP device.
+Separate processes exercise a locally loaded framework and a framework first
+loaded by the repair. Both round-trip the identifier through an NSString-only
+secure decoder. A live connection still requires testing on the affected Mac.
 
 ## Resolution and text clarity
 

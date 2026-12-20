@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
+#include <os/log.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -14,7 +15,10 @@
 // that convention across the C function pointer and the replacement IMP.
 typedef id (*ReservationInit)(id __attribute__((ns_consumed)), SEL,
                              __unsafe_unretained id) __attribute__((ns_returns_retained));
+typedef id (*ConfigurationInit)(id __attribute__((ns_consumed)), SEL,
+                               __unsafe_unretained id, id) __attribute__((ns_returns_retained));
 static ReservationInit original_init;
+static ConfigurationInit original_configuration_init;
 static uintptr_t invalid_service;
 static Class patched_class;
 static pthread_mutex_t install_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -25,9 +29,24 @@ static id reservation_init(id self __attribute__((ns_consumed)), SEL command,
                            __unsafe_unretained id service) {
     // The wrapper's instruction bytes have been read by Apple code as an
     // NSString pointer. Do not retain or message that value before replacing it.
-    if ((uintptr_t)(__bridge const void *)service == invalid_service)
+    if ((uintptr_t)(__bridge const void *)service == invalid_service) {
         service = @"RemoteScreen";
+        os_log(OS_LOG_DEFAULT, "MEDIA_WORKSPACE oclp_remote_screen_replaced=reservation");
+    }
     return original_init(self, command, service);
+}
+
+static id configuration_init(id self __attribute__((ns_consumed)), SEL command,
+                             __unsafe_unretained id identifier, id peer) __attribute__((ns_returns_retained));
+static id configuration_init(id self __attribute__((ns_consumed)), SEL command,
+                             __unsafe_unretained id identifier, id peer) {
+    // A tagged value can survive a copy and reach the configuration directly.
+    // Check its bits before ARC or the configuration can copy it as an object.
+    if ((uintptr_t)(__bridge const void *)identifier == invalid_service) {
+        identifier = @"RemoteScreen";
+        os_log(OS_LOG_DEFAULT, "MEDIA_WORKSPACE oclp_remote_screen_replaced=configuration");
+    }
+    return original_configuration_init(self, command, identifier, peer);
 }
 
 static bool known_stub(const void *symbol) {
@@ -62,6 +81,21 @@ static bool object_initializer(Method method) {
     return matches;
 }
 
+// WiFiPeerToPeerOld also builds configurations outside initForService:.
+// Keep the existing reservation repair independent of this optional ABI.
+static void install_configuration_repair(Class reservation) {
+    Class target = objc_getClass("AWDLTrafficRegistrationConfiguration");
+    if (!target) return;
+    const char *image = class_getImageName(target);
+    const char *owner = class_getImageName(reservation);
+    if (!image || !owner || strcmp(image, owner)) return;
+    SEL selector = sel_registerName("initWithUniqueIdentifier:peerAddress:");
+    Method method = class_getInstanceMethod(target, selector);
+    if (!method || strcmp(method_getTypeEncoding(method), "@32@0:8@16@24")) return;
+    original_configuration_init = (ConfigurationInit)method_getImplementation(method);
+    class_replaceMethod(target, selector, (IMP)configuration_init, method_getTypeEncoding(method));
+}
+
 static bool install_repair(Class target, const void *symbol) {
     if (!target || class_isMetaClass(target) || !known_stub(symbol)) return false;
     SEL selector = sel_registerName("initForService:");
@@ -80,11 +114,29 @@ static bool install_repair(Class target, const void *symbol) {
     // change to the superclass or unrelated reservations in the process.
     class_replaceMethod(target, selector, (IMP)reservation_init, method_getTypeEncoding(method));
     patched_class = target;
+    install_configuration_repair(target);
     pthread_mutex_unlock(&install_lock);
     return true;
 }
 
+static bool repair_service(const char *framework) {
+    const char *name = "AWDLTrafficRegistrationServiceRemoteScreen";
+    const void *symbol = dlsym(RTLD_DEFAULT, name);
+    if (!symbol) {
+        // A local dependency can publish its Objective-C classes while hiding
+        // its C exports from RTLD_DEFAULT. Resolve through the wrapper itself
+        // before the first reservation, keeping one process-lifetime reference.
+        static dispatch_once_t once;
+        static void *handle;
+        dispatch_once(&once, ^{
+            handle = dlopen(framework, RTLD_LAZY | RTLD_LOCAL);
+        });
+        if (!handle) return false;
+        symbol = dlsym(handle, name);
+    }
+    return install_repair(objc_getClass("WiFiP2PTrafficRegistrationReservation"), symbol);
+}
+
 bool MirraRepairAWDLService(void) {
-    return install_repair(objc_getClass("WiFiP2PTrafficRegistrationReservation"),
-        dlsym(RTLD_DEFAULT, "AWDLTrafficRegistrationServiceRemoteScreen"));
+    return repair_service("/System/Library/PrivateFrameworks/WiFiPeerToPeer.framework/WiFiPeerToPeer");
 }

@@ -22,6 +22,8 @@ pub(crate) const VALIDATION_PREDICATE: &str = concat!(
 
 pub const PREDICATE: &str = concat!(
     "process == \"iPhone Mirroring\" OR (process == \"sharingd\" AND composedMessage BEGINSWITH \"MIRRA_KEYSTORE\")",
+    " OR (process == \"wifip2pd\" AND eventMessage CONTAINS \"AWDLTrafficRegistrationConfiguration.uniqueIdentifierKey\"",
+    " AND eventMessage CONTAINS \"NSDate\" AND eventMessage CONTAINS \"NSString\")",
     " OR (process == \"avconferenced\" AND (composedMessage CONTAINS \"MIRRA_DECODER\"",
     " OR composedMessage CONTAINS \"VCPDec\" OR composedMessage CONTAINS \"video decoder lib\"",
     " OR composedMessage CONTAINS \"Dec_fps\")) OR process BEGINSWITH \"VTDecoderXPCService\"");
@@ -62,6 +64,13 @@ pub fn project(raw: &[u8], verbose: bool) -> Option<Value> {
     }
     let value = value.as_object()?;
     let event = value.get("eventMessage")?.as_str()?;
+    let process = value.get("processImagePath").and_then(Value::as_str)
+        .and_then(|path| Path::new(path).file_name()).and_then(|name| name.to_str()).unwrap_or_default();
+    if process == "wifip2pd" {
+        return (event.contains("AWDLTrafficRegistrationConfiguration.uniqueIdentifierKey")
+            && event.contains("NSDate") && event.contains("NSString")).then(|| notice("AWDL", "error",
+                "wifip2pd reported an NSDate for the NSString reservation identifier. Check the RemoteScreen repair logs."));
+    }
     let kind = value.get("messageType").map(py_str).unwrap_or_default().to_lowercase();
     let subsystem = value.get("subsystem");
     let noisy = subsystem.and_then(Value::as_str).is_some_and(|s| NOISY_FRAMEWORKS.contains(&s));
@@ -83,11 +92,6 @@ pub fn project(raw: &[u8], verbose: bool) -> Option<Value> {
     if !prefix.is_empty() {
         message = format!("{}: {}", truncate_chars(&prefix, 160), message);
     }
-    let process = match value.get("processImagePath") {
-        None => String::new(),
-        Some(Value::String(path)) => Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        Some(_) => String::new(),
-    };
     let source = if process == "avconferenced" { "AVConference" }
         else if process.starts_with("VTDecoderXPCService") { "VideoToolbox" } else { "Apple Mirroring" };
     let timestamp = redact_text(&value.get("timestamp").map(py_str).unwrap_or_default());
@@ -269,6 +273,22 @@ pub fn logstream_main(args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn awdl_type_error_omits_the_daemon_payload_even_in_verbose_mode() {
+        let row = json!({"processImagePath": "/usr/libexec/wifip2pd", "eventMessage":
+            "AWDLTrafficRegistrationConfiguration.uniqueIdentifierKey received NSDate, expected NSString for private-peer"});
+        let line = row.to_string();
+        for verbose in [false, true] {
+            assert!(predicate(verbose).contains("wifip2pd"));
+            let notice = project(line.as_bytes(), verbose).unwrap();
+            assert_eq!(notice["source"], "AWDL");
+            assert!(!notice.to_string().contains("private-peer"));
+            for field in ["uniqueIdentifierKey", "NSDate", "NSString"] {
+                assert!(project(line.replace(field, "other").as_bytes(), verbose).is_none());
+            }
+        }
+    }
 
     #[test]
     fn native_message_keeps_real_text_and_masks_tokens() {
