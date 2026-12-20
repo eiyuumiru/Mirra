@@ -40,8 +40,7 @@ static id preference(NSString *key) {
                                                     kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
 }
 
-static NSString *text_preference(NSString *key, NSString *fallback) {
-    id value = preference(key);
+static NSString *text(id value, NSString *fallback) {
     return [value isKindOfClass:NSString.class] && [value length] ? value : fallback;
 }
 
@@ -77,38 +76,47 @@ static id button_row(NSString *name, id target, SEL action) {
     return row;
 }
 
-static NSArray *build_specifiers(id controller) {
+static NSArray *build_specifiers(id controller, NSDictionary *values) {
     NSMutableArray *rows = [NSMutableArray array];
-    [rows addObject:group(@"Pairing", @"Mirra on a Mac uses this token to open an encrypted connection to this "
-                                      "phone. Setup over SSH saves it automatically; copy it only to pair another Mac.")];
-    NSString *token = text_preference(@"token", @"—");
-    [rows addObject:value_row(@"Token", token, controller, YES)];
-    [rows addObject:button_row(@"Copy Token", controller, @selector(mirraCopyToken:))];
+    NSString *address = text(values[@"address"], nil);
+    [rows addObject:group(@"Connection", address ? nil : @"Connect this iPhone to Wi-Fi to see its address.")];
+    [rows addObject:value_row(@"Status", text(values[@"status"], @"Unavailable"), controller, NO)];
+    [rows addObject:value_row(@"Wi-Fi Address", address ?: @"—", controller, address != nil)];
+    [rows addObject:value_row(@"Port", text(values[@"port"], @"—"), controller, NO)];
+    [rows addObject:value_row(@"Bridge Revision", text(values[@"bridge_revision"], @"—"), controller, NO)];
 
-    [rows addObject:group(@"Service", nil)];
-    [rows addObject:value_row(@"Status", text_preference(@"status", @"Not running"), controller, NO)];
-    [rows addObject:value_row(@"Wi-Fi Address", text_preference(@"address", @"—"), controller, YES)];
-    [rows addObject:value_row(@"Port", text_preference(@"port", @"—"), controller, NO)];
+    if (text(values[@"token"], nil)) {
+        [rows addObject:group(@"Pairing", @"Use this token to pair another Mac. Only share it with a Mac you trust.")];
+        [rows addObject:button_row(@"Show Pairing Token", controller, @selector(mirraShowToken:))];
+        [rows addObject:button_row(@"Copy Token", controller, @selector(mirraCopyToken:))];
+    } else {
+        [rows addObject:group(@"Pairing", @"Finish setup in Mirra on your Mac to get a pairing token.")];
+        [rows addObject:value_row(@"Token", @"Unavailable", controller, NO)];
+    }
 
-    id persistence = preference(@"persistence");
+    id persistence = values[@"persistence"];
     BOOL saving = ![persistence isKindOfClass:NSNumber.class] || [persistence boolValue];
-    NSArray *clients = preference(@"clients");
-    if (![clients isKindOfClass:NSArray.class]) clients = [NSArray array];
+    NSMutableArray *clients = [NSMutableArray array];
+    if ([values[@"clients"] isKindOfClass:NSArray.class]) {
+        for (id client in values[@"clients"]) {
+            if ([client isKindOfClass:NSDictionary.class] && text(client[@"id"], nil)) [clients addObject:client];
+        }
+    }
     NSString *footer = saving
-        ? @"Each Mac keeps its iPhone Mirroring keys on this phone, so restarting Mirra does not pair again. "
-          "Removing a Mac deletes its keys; that Mac then sets up iPhone Mirroring again."
-        : @"This iOS version cannot save keys, so each Mac pairs iPhone Mirroring again after Mirra restarts.";
-    [rows addObject:group(@"Saved Macs", clients.count ? nil : footer)];
-    if (!clients.count) [rows addObject:value_row(@"No saved Macs", @"", controller, NO)];
+        ? @"This iPhone stores each Mac’s Mirroring keys. Removing a Mac means you’ll need to pair it again."
+        : @"This iOS version can’t save keys. Pair each Mac again after Mirra restarts.";
+    if (!clients.count) {
+        [rows addObject:group(@"Saved Macs", footer)];
+        [rows addObject:value_row(@"No saved Macs", @"", controller, NO)];
+    }
     for (NSUInteger index = 0; index < clients.count; index++) {
         NSDictionary *client = clients[index];
-        if (![client isKindOfClass:NSDictionary.class] || ![client[@"id"] isKindOfClass:NSString.class]) continue;
-        NSString *name = [client[@"name"] isKindOfClass:NSString.class] ? client[@"name"] : @"Mac";
+        NSString *name = text(client[@"name"], @"Mac");
         BOOL active = [client[@"active"] isKindOfClass:NSNumber.class] && [client[@"active"] boolValue];
-        [rows addObject:group(name, index + 1 == clients.count ? footer : nil)];
+        [rows addObject:group(index == 0 ? @"Saved Macs" : nil, index + 1 == clients.count ? footer : nil)];
+        [rows addObject:value_row(name, active ? @"Connected" : @"", controller, NO)];
+        if (!active) [rows addObject:value_row(@"Last Used", text(client[@"last_seen"], @"—"), controller, NO)];
         [rows addObject:value_row(@"Hardware UUID", client[@"id"], controller, YES)];
-        NSString *seen = [client[@"last_seen"] isKindOfClass:NSString.class] ? client[@"last_seen"] : @"";
-        [rows addObject:value_row(@"Last Used", active ? @"Connected now" : (seen.length ? seen : @"—"), controller, NO)];
         id remove = button_row(@"Remove This Mac", controller, @selector(mirraForget:));
         set_property(remove, client[@"id"], @"mirraClient");
         set_property(remove, name, @"mirraName");
@@ -152,8 +160,8 @@ static void present(id controller, NSString *title, NSString *message, NSArray *
 }
 
 static void request_forget(NSString *client) {
-    NSMutableArray *requests = [preference(@"forget_clients") isKindOfClass:NSArray.class]
-        ? [preference(@"forget_clients") mutableCopy] : [NSMutableArray array];
+    id pending = preference(@"forget_clients");
+    NSMutableArray *requests = [pending isKindOfClass:NSArray.class] ? [pending mutableCopy] : [NSMutableArray array];
     if (![requests containsObject:client]) [requests addObject:client];
     CFPreferencesSetValue(CFSTR("forget_clients"), (__bridge CFArrayRef)requests, MirraDomain,
                           kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
@@ -172,7 +180,10 @@ __attribute__((constructor)) static void install(void) {
         Ivar ivar = specifiers_ivar();
         id current = ivar ? object_getIvar(self, ivar) : nil;
         if (!current) {
-            current = [build_specifiers(self) mutableCopy];
+            CFPreferencesSynchronize(MirraDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            NSDictionary *values = CFBridgingRelease(CFPreferencesCopyMultiple(NULL, MirraDomain,
+                                                       kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+            current = build_specifiers(self, values);
             if (ivar) object_setIvar(self, ivar, current);
         }
         return current;
@@ -190,10 +201,19 @@ __attribute__((constructor)) static void install(void) {
         reload(self);
     }), "v@:B");
 
+    class_addMethod(list_controller, @selector(mirraShowToken:), imp_implementationWithBlock(^(id self, id row) {
+        (void)row;
+        present(self, @"Pairing Token", text(preference(@"token"), @"Unavailable"),
+                @[alert_action(@"Done", ActionStyleCancel, nil)]);
+    }), "v@:@");
+
     class_addMethod(list_controller, @selector(mirraCopyToken:), imp_implementationWithBlock(^(id self, id row) {
         (void)row;
-        NSString *token = text_preference(@"token", nil);
-        if (!token) return;
+        NSString *token = text(preference(@"token"), nil);
+        if (!token) {
+            reload(self);
+            return;
+        }
         id board = ((id (*)(Class, SEL))objc_msgSend)(NSClassFromString(@"UIPasteboard"), @selector(generalPasteboard));
         ((void (*)(id, SEL, NSString *))objc_msgSend)(board, @selector(setString:), token);
         present(self, @"Token Copied", nil, @[alert_action(@"OK", ActionStyleDefault, nil)]);
@@ -212,8 +232,7 @@ __attribute__((constructor)) static void install(void) {
                 if (controller) reload(controller);
             });
         });
-        NSString *message = [NSString stringWithFormat:@"The keys “%@” saved on this phone are deleted. "
-                             "That Mac then sets up iPhone Mirroring again.", name];
+        NSString *message = @"This deletes the Mac’s saved keys from this iPhone. You’ll need to pair it again to use iPhone Mirroring.";
         present(self, [NSString stringWithFormat:@"Remove %@?", name], message,
                 @[alert_action(@"Cancel", ActionStyleCancel, nil), remove]);
     }), "v@:@");

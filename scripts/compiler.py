@@ -9,8 +9,9 @@ import tempfile
 
 from configuration import ROOT
 from state import write_state
-from macho import require_ios_endpoint
-from bridgeclient import BRIDGE_REVISION
+from macho import SETTINGS_ARCHS, require_ios_endpoint, settings_slices
+from bridgeclient import BRIDGE_BUILD, BRIDGE_REVISION
+from bridgepaths import SETTINGS_ICONS
 
 
 def command(arguments):
@@ -20,7 +21,7 @@ def command(arguments):
     return result
 
 
-def write_link_stubs(directory, imports, declarations):
+def write_link_stubs(directory, imports, declarations, architecture='arm64'):
     libraries = declarations['libraries']
     owners = {}
     for name, library in libraries.items():
@@ -38,9 +39,9 @@ def write_link_stubs(directory, imports, declarations):
                   else directory / f'lib{name}.tbd')
         target.parent.mkdir(parents=True, exist_ok=True)
         symbols = sorted(required & set(library['symbols']))
-        target.write_text('--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\n'
+        target.write_text(f'--- !tapi-tbd\ntbd-version: 4\ntargets: [ {architecture}-ios ]\n'
             'install-name: ' + json.dumps(library['install_name']) + '\nexports:\n'
-            '  - targets: [ arm64-ios ]\n    symbols: ' + json.dumps(symbols) + '\n...\n')
+            f'  - targets: [ {architecture}-ios ]\n    symbols: ' + json.dumps(symbols) + '\n...\n')
     return sorted(required)
 
 
@@ -65,7 +66,8 @@ def build(sdk_mode='auto', output=None):
         work = Path(temporary)
         candidate = work / 'endpoint'
         common = ['xcrun', 'clang', '-target', 'arm64-apple-ios15.0', '-isysroot', sdk,
-                  '-fobjc-arc', '-fblocks', '-Wall', '-Wextra', f'-DMIRRA_BRIDGE_REVISION={BRIDGE_REVISION}']
+                  '-fobjc-arc', '-fblocks', '-Wall', '-Wextra', f'-DMIRRA_BRIDGE_REVISION={BRIDGE_REVISION}',
+                  f'-DMIRRA_BRIDGE_BUILD={BRIDGE_BUILD}']
         if mode == 'iphoneos':
             compiled = command([*common, str(source), '-framework', 'Foundation', '-framework', 'Security',
                                 '-framework', 'Network', '-o', str(candidate)])
@@ -102,19 +104,28 @@ def build_settings(output=None):
     source = ROOT / 'src/phone/settings.m'
     with tempfile.TemporaryDirectory(prefix='settings-build-', dir=output.parent) as temporary:
         work = Path(temporary)
-        obj, candidate = work / 'settings.o', work / 'settings'
-        command(['xcrun', 'clang', '-target', 'arm64-apple-ios15.0', '-isysroot', sdk, '-fobjc-arc', '-fblocks',
-                 '-Wall', '-Wextra', '-Wno-incompatible-sysroot', '-c', str(source), '-o', str(obj)])
-        imports = command(['xcrun', 'nm', '-u', str(obj)]).stdout.splitlines()
         declarations = json.loads((ROOT / 'config/symbols.json').read_text())
         stubs = work / 'stubs'
-        write_link_stubs(stubs, imports, declarations)
-        command(['xcrun', 'clang', '-target', 'arm64-apple-ios15.0', '-isysroot', '/', '-bundle',
-            '-nostdlib', str(obj), '-L', str(stubs), '-F', str(stubs), '-lSystem', '-lobjc',
-            '-framework', 'Foundation', '-framework', 'CoreFoundation', '-o', str(candidate)])
-        metadata = command(['xcrun', 'vtool', '-show-build', str(candidate)]).stdout
-        if 'platform IOS\n' not in metadata or 'minos 15.0\n' not in metadata:
-            raise RuntimeError('Built Settings bundle is not an iOS 15+ Mach-O')
+        obj, candidate = work / 'settings.o', work / 'settings'
+        binaries = []
+        for architecture in SETTINGS_ARCHS:
+            clang = ['xcrun', 'clang', '-target', architecture + '-apple-ios15.0']
+            command([*clang, '-isysroot', sdk, '-fobjc-arc', '-fblocks', '-Wall', '-Wextra',
+                     '-Wno-incompatible-sysroot', '-c', str(source), '-o', str(obj)])
+            imports = command(['xcrun', 'nm', '-u', str(obj)]).stdout.splitlines()
+            write_link_stubs(stubs, imports, declarations, architecture)
+            binary = work / architecture
+            command([*clang, '-isysroot', '/', '-bundle', '-nostdlib', str(obj),
+                     '-L', str(stubs), '-F', str(stubs), '-lSystem', '-lobjc',
+                     '-framework', 'Foundation', '-framework', 'CoreFoundation', '-o', str(binary)])
+            binaries.append(str(binary))
+        command(['xcrun', 'lipo', '-create', *binaries, '-output', str(candidate)])
+        settings_slices(candidate.read_bytes())
+        for scale, name in enumerate(SETTINGS_ICONS, start=1):
+            size = str(29 * scale)
+            command(['/usr/bin/sips', '-z', size, size, str(ROOT / 'docs/images/icon.png'),
+                     '--out', str(work / name)])
+            os.replace(work / name, output.parent / name)
         os.replace(candidate, output)
     return {'output': str(output), 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
 

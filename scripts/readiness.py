@@ -12,7 +12,7 @@ from processes import NativeAppObserver, process_birth
 from launcher import NativeLaunchAgent, AGENT
 from installation import NativeService
 from activity import emit
-from bridgeclient import BRIDGE_REVISION, bridge_revision, has_ssh_access, read_token, request_json
+from bridgeclient import BRIDGE_VERSION, bridge_version, has_ssh_access, read_token, request_json
 
 
 def report(code, title, detail, *, actions=(), transport=None):
@@ -29,8 +29,8 @@ def bridge_update_report(config, timeout=2):
         status, reply = request_json(config, read_token(config.token_file), 'GET', '/v1/status', timeout=timeout)
     except OSError:
         return None
-    revision = bridge_revision(reply) if status == 200 else None
-    if revision is None or revision >= BRIDGE_REVISION:
+    version = bridge_version(reply) if status == 200 else None
+    if version is None or version >= BRIDGE_VERSION:
         return None
     if has_ssh_access(config):
         detail = 'Update Mirra Bridge on the iPhone through its saved SSH connection.'

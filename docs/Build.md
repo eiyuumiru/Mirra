@@ -8,6 +8,12 @@ the required private framework stubs. The Python tools use the standard library.
 The host and framework restrictions are listed in
 [Compatibility](../README.md#compatibility).
 
+The Python bridge client and `make endpoint-protocol` require Python 3.13 or
+later with OpenSSL TLS-PSK support. On a fresh checkout, run `make app` first
+to prepare the bundled interpreter. Subsequent Make invocations select it
+automatically. To run the protocol checks separately with a compatible local
+interpreter, use `make endpoint-protocol PYTHON=python3.14`.
+
 All macOS components target Intel `x86_64` and macOS 15.0, including the interface,
 password helper and injected adapters. The iPhone endpoint separately targets
 arm64 iOS 15. The deployment target is independent of the SDK used to build.

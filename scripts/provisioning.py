@@ -16,13 +16,14 @@ import tempfile
 import time
 
 from transport import Endpoint, EndpointError
-from bridgeclient import BridgeError, TOKEN_ALPHABET, display_token, normalize_token, request, request_json
+from bridgeclient import (BRIDGE_BUILD, BRIDGE_REVISION, BridgeError, TOKEN_ALPHABET, display_token,
+                          normalize_token, request, request_json)
 from configuration import ROOT, load_config
 from state import write_state
-from macho import require_ios_endpoint
+from macho import preferences_architecture, require_ios_endpoint, settings_slices
 from keystore import bridge_capabilities, verify_attested_key
 from bridgepaths import (ENVIRONMENT_SCRIPT, ROOTHIDE_CODE_ROOT, ROOTHIDE_ENTITLEMENTS, ROOTLESS_DEPLOYMENT_ROOT,
-                         SERVICE_DIRECTORY, helper_command)
+                         SERVICE_DIRECTORY, SETTINGS_ICONS, helper_command)
 import activity
 
 
@@ -299,15 +300,16 @@ SETTINGS_CONTROLLER = 'MirraBridgeListController'
 def settings_bundle_info():
     return plistlib.dumps({'CFBundleExecutable': SETTINGS_BUNDLE, 'CFBundleIdentifier': 'com.mirra.bridge.settings',
                            'CFBundleName': SETTINGS_BUNDLE, 'CFBundlePackageType': 'BNDL',
-                           'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleVersion': '1',
-                           'CFBundleShortVersionString': '1.0', 'CFBundleSupportedPlatforms': ['iPhoneOS'],
+                           'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleVersion': f'{BRIDGE_REVISION}.{BRIDGE_BUILD}',
+                           'CFBundleShortVersionString': f'{BRIDGE_REVISION}.0', 'CFBundleIconFile': SETTINGS_ICONS[0],
+                           'CFBundleSupportedPlatforms': ['iPhoneOS'],
                            'MinimumOSVersion': '15.0', 'NSPrincipalClass': SETTINGS_CONTROLLER})
 
 
 def settings_bundle_entry():
     """The Settings page with Copy Token and saved-Mac removal (src/phone/settings.m)."""
     return plistlib.dumps({'entry': {'cell': 'PSLinkCell', 'label': 'Mirra Bridge', 'bundle': SETTINGS_BUNDLE,
-                                     'detail': SETTINGS_CONTROLLER, 'isController': True}})
+                                     'icon': SETTINGS_ICONS[0], 'detail': SETTINGS_CONTROLLER, 'isController': True}})
 
 
 def settings_plist():
@@ -318,12 +320,80 @@ def settings_plist():
         'entry': {'cell': 'PSLinkCell', 'label': 'Mirra Bridge'},
         'title': 'Mirra Bridge',
         'items': [
+            {'cell': 'PSGroupCell', 'label': 'Connection'},
+            value('Status', 'status'), value('Wi-Fi Address', 'address'), value('Port', 'port'),
+            value('Bridge Revision', 'bridge_revision'),
             {'cell': 'PSGroupCell', 'label': 'Pairing',
-             'footerText': 'Mirra on your Mac uses this token to open an encrypted connection to this phone. '
-                           'Setup over SSH saves it automatically; enter it yourself only to pair another Mac.'},
-            value('Token', 'token'),
-            {'cell': 'PSGroupCell', 'label': 'Service'},
-            value('Status', 'status'), value('Wi-Fi address', 'address'), value('Port', 'port')]})
+             'footerText': 'Only share this token with a Mac you trust.'},
+            value('Token', 'token')]})
+
+
+def stage_settings(config, staging, root, signer, settings_binary):
+    """Upload the optional pane and return the script that publishes it as root."""
+    quote = shlex.quote
+    preferences = root + '/Library/PreferenceLoader/Preferences'
+    probe = f'if test -d {quote(preferences)}; then echo present; fi'
+    if remote(config, ['sh', '-c', probe]).strip() != b'present':
+        return ''
+
+    def upload(name, data):
+        remote(config, ['sh', '-c', 'umask 077; cat > ' + quote(staging + '/' + name)], data)
+
+    with_bundle = signer and settings_binary and Path(settings_binary).is_file()
+    upload('settings.plist', settings_bundle_entry() if with_bundle else settings_plist())
+    script = f'''set -e
+export PATH={SERVICE_PATH}
+preferences={quote(preferences)}
+test ! -d "$preferences/Mirra.plist"
+entry=$(mktemp "$preferences/.Mirra.XXXXXXXX")
+trap 'rm -f "$entry"' EXIT
+cp {quote(staging + '/settings.plist')} "$entry"
+chmod 644 "$entry"
+'''
+    if with_bundle:
+        settings_binary = Path(settings_binary)
+        universal = settings_binary.read_bytes()
+        slices = settings_slices(universal)
+        # The standalone endpoint can run as arm64 even when Settings runs as
+        # arm64e. Inspect the host app itself, keeping both slices for dyld if
+        # the host is universal or its header is unavailable.
+        system = '/rootfs' if config.path_mode == 'roothide' else ''
+        host = system + '/Applications/Preferences.app/Preferences'
+        header = remote(config, ['sh', '-c', f'head -c 16 {quote(host)} 2>/dev/null || true'])
+        architecture = preferences_architecture(header)
+        bundle = SETTINGS_BUNDLE + '.bundle'
+        executable = bundle + '/' + SETTINGS_BUNDLE
+        remote(config, ['mkdir', '-m', '700', staging + '/' + bundle])
+        upload(executable, slices.get(architecture, universal))
+        upload(bundle + '/Info.plist', settings_bundle_info())
+        for icon in SETTINGS_ICONS:
+            upload(bundle + '/' + icon, (settings_binary.parent / icon).read_bytes())
+        remote(config, [signer, '-S', staging + '/' + executable])
+        # Prepare both files before replacing a working pane. Restore the old
+        # bundle if the final rename of the PreferenceLoader entry fails.
+        script += f'''bundles={quote(root + '/Library/PreferenceBundles')}
+mkdir -p "$bundles"
+target="$bundles/{bundle}"
+work=$(mktemp -d "$bundles/.Mirra.XXXXXXXX")
+trap 'rm -f "$entry"; rm -rf "$work"' EXIT
+cp -R {quote(staging + '/' + bundle)} "$work/new"
+chown -R root:wheel "$work/new"
+chmod 755 "$work/new" "$work/new/{SETTINGS_BUNDLE}"
+chmod 644 "$work/new/Info.plist" "$work/new/"*.png
+if test -e "$target" || test -L "$target"; then mv "$target" "$work/previous"; fi
+if mv "$work/new" "$target" && mv -f "$entry" "$preferences/Mirra.plist"; then
+    exit 0
+fi
+# Leave the backup for recovery if restoring the previous pane also fails.
+trap 'rm -f "$entry"' EXIT
+rm -rf "$target"
+if test -e "$work/previous" || test -L "$work/previous"; then mv "$work/previous" "$target"; fi
+rm -rf "$work"
+exit 1
+'''
+    else:
+        script += 'mv -f "$entry" "$preferences/Mirra.plist"\n'
+    return '(\n' + script + ')'
 
 
 def new_token():
@@ -417,31 +487,13 @@ def install_service(config, binary, staging, root_access, *, rootless, roothide=
     token = normalize_token(remote(config, ['cat', token_path]).decode())
     remote(config, ['sh', '-c', 'umask 077; cat > ' + quote(staging + '/service.plist')],
            service_plist(binary, SERVICE_DIRECTORY, config.service_port, user, roothide=roothide))
-    bundle = staging + '/' + SETTINGS_BUNDLE + '.bundle'
-    with_bundle = bool(signer and settings_binary and Path(settings_binary).is_file())
-    if with_bundle:
-        remote(config, ['sh', '-c', 'umask 077; mkdir -p ' + quote(bundle) + ' && cat > ' + quote(bundle + '/' + SETTINGS_BUNDLE)],
-               Path(settings_binary).read_bytes())
-        remote(config, ['sh', '-c', 'umask 077; cat > ' + quote(bundle + '/Info.plist')], settings_bundle_info())
-        remote(config, [signer, '-S', bundle + '/' + SETTINGS_BUNDLE])
-    remote(config, ['sh', '-c', 'umask 077; cat > ' + quote(staging + '/settings.plist')],
-           settings_bundle_entry() if with_bundle else settings_plist())
     root = '/var/jb' if rootless and not roothide else ''
     daemon = root + '/Library/LaunchDaemons/' + SERVICE_LABEL + '.plist'
-    preferences = root + '/Library/PreferenceLoader/Preferences'
-    bundles = root + '/Library/PreferenceBundles'
-    install_bundle = f'''    mkdir -p {quote(bundles)}
-    rm -rf {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new')}
-    cp -R {quote(bundle)} {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new')}
-    chown -R root:wheel {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new')}
-    chmod 755 {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new')} {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new/' + SETTINGS_BUNDLE)}
-    chmod 644 {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new/Info.plist')}
-    rm -rf {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle')}
-    mv {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle.new')} {quote(bundles + '/' + SETTINGS_BUNDLE + '.bundle')}
-''' if with_bundle else ''
+    settings = stage_settings(config, staging, root, signer, settings_binary)
     resolve = 'jbroot "$daemon"' if roothide else 'printf %s "$daemon"'
     script = f'''set -e
 PATH={SERVICE_PATH}
+{settings}
 daemon={quote(daemon)}
 loaded=$({resolve})
 mkdir -p "$(dirname "$daemon")"
@@ -450,18 +502,13 @@ cp {quote(staging + '/service.plist')} "$daemon.new"
 chown root:wheel "$daemon.new"
 chmod 644 "$daemon.new"
 mv -f "$daemon.new" "$daemon"
-settings=false
-if test -d {quote(preferences)}; then
-{install_bundle}    cp {quote(staging + '/settings.plist')} {quote(preferences + '/Mirra.plist')}
-    chmod 644 {quote(preferences + '/Mirra.plist')}
-    settings=true
-fi
 launchctl load -w "$loaded" >/dev/null 2>&1 || launchctl bootstrap system "$loaded"
-printf '{{"settings_entry":%s}}\\n' "$settings"
+printf '{{"settings_entry":%s}}\\n' {str(bool(settings)).lower()}
 '''
     reply = json.loads(root_access.run(script))
     activity.emit('Bridge', 'service installed', daemon=daemon, directory=SERVICE_DIRECTORY,
-                  roothide=roothide, settings_entry=reply.get('settings_entry') is True, settings_bundle=with_bundle)
+                  roothide=roothide, settings_entry=reply.get('settings_entry') is True,
+                  settings_bundle=bool(settings and signer and settings_binary and Path(settings_binary).is_file()))
     return token, {'service_directory': SERVICE_DIRECTORY, 'service_daemon': daemon,
                    'settings_entry': reply.get('settings_entry') is True}
 

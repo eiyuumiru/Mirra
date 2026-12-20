@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from configuration import ROOT, load_config
+from bridgepaths import SETTINGS_ICONS
 from processes import process_birth
 from state import write_state
 from compatibility import require_media_profile
@@ -387,7 +388,10 @@ class NativeService:
                 shutil.copyfile(self.source / 'build' / name, target)
                 target.chmod(0o700)
                 files.append(target.relative_to(staging))
-            for name in BRIDGE_UPDATE_FILES:
+            # Older or endpoint-only sources may lack the optional Settings pane.
+            settings = ['build/' + name for name in ('settings', *SETTINGS_ICONS)
+                        if (self.source / 'build' / name).is_file()]
+            for name in (*BRIDGE_UPDATE_FILES, *settings):
                 target = staging / name
                 target.parent.mkdir(mode=0o700, exist_ok=True)
                 shutil.copyfile(self.source / name, target)

@@ -36,7 +36,8 @@ the helper or provide compatible private APIs.
 
 | Boundary | Current behavior |
 | --- | --- |
-| Endpoint executable | Thin generic arm64 for device iOS, built with a minimum of 15.0. An arm64e physical device is a separate compatibility question; an arm64e endpoint binary is rejected |
+| Endpoint executable | Generic arm64 executable for iOS 15 and later |
+| Settings bundle | Mirra installs the arm64 or arm64e slice matching the phone’s Settings executable. If the executable is universal or its architecture is unavailable, iOS selects from both slices. |
 | Required private APIs | All 18 keystore functions must resolve. Additional symbol discovery applies to iOS 15; later releases rely on exports. Resolution does not verify signatures, entitlements or SEP behavior |
 | Key creation | The endpoint and Python broker accept classes 9, 10 and 11. The macOS adapter redirects parameterized creation only for classes 9 and 10; other creation calls retain Apple's native path |
 | Key layout | Only the reviewed ordered DER fields are adapted to platform 3. Unknown layouts are refused; the final wire identity must fit within 65,536 bytes |

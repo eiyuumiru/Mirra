@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from keystore import AksBroker, MAX_SESSIONS, verify_attested_key
 from transport import Endpoint, EndpointError
-from bridgeclient import BridgeClosed, BridgeError, WebSocket, request, request_json
+from bridgeclient import BridgeClosed, BridgeError, WebSocket, request, request_json, tls_context
 from wire import wrap
 
 BINARY = ROOT / 'build/endpoint-protocol'
@@ -485,6 +485,10 @@ def main():
     parser.add_argument('--ios-version', default=PROFILE['IOS'])
     parser.add_argument('--ios-build', default=PROFILE['BUILD'])
     args = parser.parse_args()
+    try:
+        tls_context(TOKEN)
+    except BridgeError as error:
+        parser.error(f'{error}. Run "make app" first or set PYTHON to Python 3.13+ with OpenSSL TLS-PSK.')
     BINARY = args.binary.resolve()
     PROFILE.update(MODEL=args.model, IOS=args.ios_version, BUILD=args.ios_build)
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(EndpointProtocolTests))

@@ -495,16 +495,19 @@ fn released_bridge_can_upgrade_with_saved_access_without_downgrading_newer_devic
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "fixture").unwrap();
     }
-    let released = update_report(&config, Some(2)).unwrap(); // v0.2.1
+    let released = update_report(&config, Some((2, 0))).unwrap(); // v0.2.1
     assert_eq!(released["actions"], json!(["update_bridge", "refresh"]));
-    assert!(update_report(&config, Some(BRIDGE_REVISION)).is_none());
-    assert!(update_report(&config, Some(BRIDGE_REVISION + 1)).is_none());
+    let (revision, build) = BRIDGE_VERSION;
+    assert!(update_report(&config, Some((revision, 0))).is_some());
+    assert!(update_report(&config, Some(BRIDGE_VERSION)).is_none());
+    assert!(update_report(&config, Some((revision, build + 1))).is_none());
+    assert!(update_report(&config, Some((revision + 1, 0))).is_none());
 }
 
 #[test]
 fn outdated_bridge_takes_precedence_until_backend_is_ready() {
     let mut f = Fixture::new();
-    f.probes.bridge_update = Arc::new(|config, _| Ok(update_report(config, Some(0))));
+    f.probes.bridge_update = Arc::new(|config, _| Ok(update_report(config, Some((0, 0)))));
     f.service.snapshot.lock().unwrap().insert("backend_ready".into(), json!(false));
     let result = f.observe();
     assert_eq!(result["state"], "bridge_update_available");

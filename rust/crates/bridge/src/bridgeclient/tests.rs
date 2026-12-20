@@ -42,10 +42,16 @@ fn revision_distinguishes_legacy_current_newer_and_invalid() {
         value.as_object().unwrap().clone()
     };
     assert_eq!(bridge_revision(&status(None)), Some(0));
+    let mut current = status(Some(json!(BRIDGE_REVISION)));
+    assert_eq!(bridge_version(&current), Some((BRIDGE_REVISION, 0)));
+    current.insert("bridge_build".into(), json!(BRIDGE_BUILD));
+    assert_eq!(bridge_version(&current), Some(BRIDGE_VERSION));
     assert_eq!(bridge_revision(&status(Some(json!(BRIDGE_REVISION)))), Some(BRIDGE_REVISION));
     assert_eq!(bridge_revision(&status(Some(json!(BRIDGE_REVISION + 1)))), Some(BRIDGE_REVISION + 1));
     for bad in [json!(true), json!(-1), json!(1.0), json!("1")] {
-        assert_eq!(bridge_revision(&status(Some(bad))), None);
+        assert_eq!(bridge_revision(&status(Some(bad.clone()))), None);
+        current.insert("bridge_build".into(), bad);
+        assert_eq!(bridge_version(&current), None);
     }
     assert_eq!(bridge_revision(json!({"service": "other", "protocol_version": 2}).as_object().unwrap()), None);
     assert_eq!(bridge_revision(json!({"service": "mirra-bridge", "protocol_version": 2.0}).as_object().unwrap()), Some(0));

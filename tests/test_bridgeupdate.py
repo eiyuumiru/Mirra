@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from bridgeclient import BRIDGE_REVISION, BridgeTimeout, bridge_revision
+from bridgeclient import BRIDGE_BUILD, BRIDGE_REVISION, BRIDGE_VERSION, BridgeTimeout, bridge_revision, bridge_version
 from bridgepaths import ROOTHIDE_CODE_ROOT, ROOTHIDE_ENTITLEMENTS
 from bridgeupdate import confirm_revision, update_bridge
 from configuration import load_config
@@ -16,10 +16,12 @@ from provisioning import RemoteSetupError, SERVICE_DIRECTORY, SERVICE_LABEL
 from readiness import bridge_update_report
 
 
-def status(revision=None):
+def status(revision=None, build=None):
     value = {'service': 'mirra-bridge', 'protocol_version': 2}
     if revision is not None:
         value['bridge_revision'] = revision
+    if build is not None:
+        value['bridge_build'] = build
     return value
 
 
@@ -46,12 +48,19 @@ class BridgeUpdateTests(unittest.TestCase):
         self.assertIsNone(bridge_revision({'service': 'other', 'protocol_version': 2}))
 
     def test_current_and_newer_bridges_are_left_in_place(self):
-        for revision in (BRIDGE_REVISION, BRIDGE_REVISION + 1):
-            with self.subTest(revision=revision), \
-                    patch('bridgeupdate.wait_for_service', return_value=status(revision)), \
+        for reply in (status(*BRIDGE_VERSION), status(BRIDGE_REVISION, BRIDGE_BUILD + 1), status(BRIDGE_REVISION + 1)):
+            with self.subTest(reply=reply), \
+                    patch('bridgeupdate.wait_for_service', return_value=reply), \
                     patch('bridgeupdate.remote') as remote:
                 self.assertFalse(update_bridge(self.config, self.token, self.source, None))
                 remote.assert_not_called()
+
+    def test_same_revision_without_build_is_upgraded_once(self):
+        self.assertEqual(bridge_version(status(BRIDGE_REVISION)), (BRIDGE_REVISION, 0))
+        for invalid in (False, -1, 1.0, '1'):
+            self.assertIsNone(bridge_version(status(BRIDGE_REVISION, invalid)))
+        calls, _ = self.run_update(installed=BRIDGE_REVISION)
+        self.assertEqual(len(calls), 1)
 
     def test_released_bridge_is_offered_and_installs_the_bundled_update(self):
         released = 2  # v0.2.1
@@ -64,6 +73,16 @@ class BridgeUpdateTests(unittest.TestCase):
             self.assertEqual(report['actions'], ['update_bridge', 'refresh'])
         root_calls, _ = self.run_update(installed=released)
         self.assertEqual(len(root_calls), 1)
+
+    def test_settings_follow_a_verified_upgrade_only(self):
+        (self.source / 'build/settings').write_bytes(b'controller')
+        with patch('bridgeupdate.stage_settings', return_value='install pane') as stage:
+            calls, _ = self.run_update(installed=3)
+            self.assertEqual(stage.call_args.args[4], self.source / 'build/settings')
+            self.assertEqual(calls[1].args[0], 'install pane')
+            failed, _ = self.run_update(installed=3, rejects=True)
+            self.assertEqual(len(failed), 2)
+            self.assertIn('/previous ', failed[1].args[0])
 
     def run_update(self, *, installed=None, rejects=False, mismatched=False, roothide=False,
                    restarted=None, staged=None):
@@ -85,9 +104,10 @@ class BridgeUpdateTests(unittest.TestCase):
             return b''
 
         healthy = {'required_symbols_available': True, 'missing_symbols': []}
-        reply = {**status(BRIDGE_REVISION), **(healthy if restarted is None else restarted)}
+        reply = {**status(*BRIDGE_VERSION), **(healthy if restarted is None else restarted)}
         confirmation_error = RemoteSetupError('Fixture refused the new connection') if rejects else None
-        capabilities = json.dumps({'bridge_revision': BRIDGE_REVISION, **(healthy if staged is None else staged)})
+        capabilities = json.dumps({'bridge_revision': BRIDGE_REVISION, 'bridge_build': BRIDGE_BUILD,
+                                   **(healthy if staged is None else staged)})
         environment = {'path_mode': 'roothide' if roothide else 'native'}
         with patch('bridgeupdate.wait_for_service', return_value=status(installed)), \
                 patch('bridgeupdate.request_json', return_value=(200, reply), side_effect=confirmation_error), \
@@ -150,7 +170,7 @@ class BridgeUpdateTests(unittest.TestCase):
 
     def test_confirmation_retries_a_timeout_and_a_stale_reply(self):
         with patch('bridgeupdate.request_json', side_effect=[
-            BridgeTimeout(), (200, status()), (200, dict(status(BRIDGE_REVISION), required_symbols_available=True))
+            BridgeTimeout(), (200, status(BRIDGE_REVISION)), (200, dict(status(*BRIDGE_VERSION), required_symbols_available=True))
         ]) as query, patch('bridgeupdate.time.sleep'):
             confirm_revision(self.config, self.token)
         self.assertEqual(query.call_count, 3)
@@ -170,7 +190,7 @@ class BridgeUpdateTests(unittest.TestCase):
                 patch('bridgeupdate.require_ios_endpoint'), \
                 patch('bridgeupdate.signing_tool', return_value='ldid'), \
                 patch('bridgeupdate.remote_helper', return_value=json.dumps({
-                    'bridge_revision': BRIDGE_REVISION, 'required_symbols_available': True})):
+                    'bridge_revision': BRIDGE_REVISION, 'bridge_build': BRIDGE_BUILD, 'required_symbols_available': True})):
             with self.assertRaises(RemoteSetupError) as caught:
                 update_bridge(self.config, self.token, self.source, None)
         self.assertEqual(caught.exception.code, 'sudo_password_rejected')

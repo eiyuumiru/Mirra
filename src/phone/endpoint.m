@@ -1306,12 +1306,15 @@ static NSDictionary *bridge_request(NSMutableDictionary *bridge, const KeyStore 
 #ifndef MIRRA_BRIDGE_REVISION
 #define MIRRA_BRIDGE_REVISION 0
 #endif
+#ifndef MIRRA_BRIDGE_BUILD
+#define MIRRA_BRIDGE_BUILD 0
+#endif
 
 static NSMutableDictionary *capability_report(void *library, KeyStore *keys, BOOL *available) {
     NSMutableArray<NSString *> *missing = load_keystore(keys, library, dlsym, mapped_keystore_symbol);
     *available = missing.count == 0;
     NSMutableDictionary *report = [@{@"protocol_version": @2, @"bridge_revision": @(MIRRA_BRIDGE_REVISION),
-        @"required_symbols_available": @(*available), @"missing_symbols": missing,
+        @"bridge_build": @(MIRRA_BRIDGE_BUILD), @"required_symbols_available": @(*available), @"missing_symbols": missing,
         @"process_architecture": process_architecture(), @"minimum_ios": @"15.0",
         @"product_type": system_value("hw.machine"), @"os_build": system_value("kern.osversion"),
         @"os_version": system_value("kern.osproductversion"), @"end_to_end_verified": @NO} mutableCopy];
@@ -1709,6 +1712,7 @@ static void publish_preferences(void) {
     NSArray *clients = client_summaries();
     NSDictionary *values = @{@"token": display_token(bridge_token), @"port": [NSString stringWithFormat:@"%d", bridge_port],
                              @"address": wifi_address(), @"status": service_status(), @"clients": clients,
+                             @"bridge_revision": [@(MIRRA_BRIDGE_REVISION) stringValue],
                              @"client_count": [NSString stringWithFormat:@"%lu", (unsigned long)clients.count],
                              @"persistence": @(persistence_available(&bridge_keys))};
     for (NSString *key in values)

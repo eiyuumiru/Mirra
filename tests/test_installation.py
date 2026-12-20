@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from configuration import load_config
+from bridgepaths import SETTINGS_ICONS
 from installation import NativeService, PACKAGE_ADAPTERS, SUPPORT_TOOLS, PACKAGE_SCHEMA, SUPPORT_REVISION, CLI_NAME, BRIDGE_UPDATE_FILES
 from state import write_state
 from test_interpreter import fixture_runtime
@@ -117,8 +118,12 @@ class NativeServiceTests(unittest.TestCase):
                 self.assertFalse(self.service.status()['last_cleanup_verified'])
 
     def test_package_uses_private_stable_files_and_excludes_apple_apps(self):
+        for name in ('settings', *SETTINGS_ICONS):
+            (self.source / 'build' / name).write_bytes(name.encode())
         self.prepare()
         value = self.service.validate_package()
+        for name in ('settings', *SETTINGS_ICONS):
+            self.assertIn('build/' + name, value['files'])
         config = load_config(self.service.package / 'config.json')
         self.assertEqual(config.identity_file, self.service.package / 'private/identity')
         self.assertEqual(config.certificate_file, self.service.package / 'private/certificate.der')

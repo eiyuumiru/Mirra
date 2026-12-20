@@ -2,10 +2,12 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
 import zipfile
 import struct
 import zlib
@@ -15,6 +17,17 @@ from distribution import ARCHIVE_ROOT, FILE_LIST, export_source, source_payload
 
 
 class RepositorySourceExportTests(unittest.TestCase):
+    def test_protocol_check_explains_missing_tls_before_starting_endpoint(self):
+        from bridgeclient import BridgeError
+        script = Path(__file__).with_name('checkendpoint.py')
+        unavailable = BridgeError('TLS unavailable', 'bridge_tls_unavailable')
+        with patch('bridgeclient.tls_context', side_effect=unavailable), patch.object(sys, 'argv', [str(script)]), \
+                patch.object(sys, 'stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as exit_info:
+            runpy.run_path(str(script), run_name='__main__')
+        self.assertEqual(exit_info.exception.code, 2)
+        for hint in ('make app', 'PYTHON', 'TLS-PSK'):
+            self.assertIn(hint, errors.getvalue())
+
     def test_export_contains_every_rust_module_and_manifest(self):
         repository = Path(__file__).resolve().parents[1]
         _, manifest = source_payload(repository)

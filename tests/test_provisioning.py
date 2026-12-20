@@ -3,6 +3,8 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from provisioning import new_profile, pin_host, fingerprints, authorize, deploy, exclusive_write, RemoteSetupError, signing_tool, remote_helper, SERVICE_DIRECTORY
-from bridgepaths import ENVIRONMENT_SCRIPT, ROOTHIDE_ENTITLEMENTS
+from provisioning import stage_settings
+from bridgeclient import BRIDGE_BUILD, BRIDGE_REVISION
+from macho import settings_slices
+from bridgepaths import ENVIRONMENT_SCRIPT, ROOTHIDE_ENTITLEMENTS, SETTINGS_ICONS
 from compiler import write_link_stubs
 from configuration import load_config
 from wire import wrap
@@ -22,6 +27,101 @@ def fixture_ltk():
     # Structurally valid test data, not a device key or certificate.
     return base64.b64encode(wrap(0x30, b''.join(wrap(tag, bytes([tag]) * size)
         for tag, size in ((0x81, 1), (0x85, 600), (0x86, 32), (0x82, 32), (0x83, 32), (0x84, 32))))).decode()
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "phone's root"
+        self.stage = self.root / 'private stage'
+        self.stage.mkdir(parents=True)
+        self.entry = self.root / 'Library/PreferenceLoader/Preferences/Mirra.plist'
+        self.bundle = self.root / 'Library/PreferenceBundles/MirraBridge.bundle'
+        self.binary = self.root / 'settings'
+        self.arm64 = self.bundle_slice(0)
+        self.arm64e = self.bundle_slice(0x80000002)
+        table = struct.pack('>12I', 0xcafebabe, 2, 0x100000c, 0, 48, len(self.arm64), 3,
+                            0x100000c, 0x80000002, 48 + len(self.arm64), len(self.arm64e), 3)
+        self.binary.write_bytes(table + self.arm64 + self.arm64e)
+        for icon in SETTINGS_ICONS:
+            (self.root / icon).write_bytes(icon.encode())
+
+    @staticmethod
+    def bundle_slice(subtype):
+        return (struct.pack('<8I', 0xfeedfacf, 0x100000c, subtype, 8, 1, 24, 0, 0)
+                + struct.pack('<6I', 0x32, 24, 2, 15 << 16, 0, 0))
+
+    def stage_pane(self, signer='ldid', header=b'', path_mode='native'):
+        def local(_config, arguments, data=None):
+            if arguments[0] == 'sh' and 'head -c' in arguments[-1]:
+                prefix = '/rootfs' if path_mode == 'roothide' else ''
+                self.assertIn('head -c 16 ' + prefix + '/Applications/Preferences.app/Preferences', arguments[-1])
+                return header
+            if arguments[0] == 'ldid':
+                self.assertEqual(arguments[1:], ['-S', str(self.stage / self.bundle.name / 'MirraBridge')])
+                return b''
+            return subprocess.check_output(arguments, input=data)
+
+        with patch('provisioning.remote', side_effect=local):
+            config = replace(load_config(root=self.root), path_mode=path_mode)
+            return stage_settings(config, str(self.stage), str(self.root), signer, self.binary)
+
+    def test_selects_host_architecture_and_keeps_universal_fallback(self):
+        self.entry.parent.mkdir(parents=True)
+        for subtype, expected, mode in ((0, self.arm64, 'native'), (2, self.arm64e, 'native'),
+                                        (0x80000002, self.arm64e, 'roothide'), (1, self.binary.read_bytes(), 'native')):
+            with self.subTest(subtype=subtype), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                self.stage = Path(stage)
+                header = struct.pack('<4I', 0xfeedfacf, 0x100000c, subtype, 2)
+                self.stage_pane(header=header, path_mode=mode)
+                self.assertEqual((self.stage / self.bundle.name / 'MirraBridge').read_bytes(), expected)
+
+    def test_invalid_fat_bundles_are_rejected(self):
+        data = self.binary.read_bytes()
+        for bad in (data[:12], data[:-1], data[:48] + self.arm64 * 2,
+                    data[:36] + struct.pack('>I', 48) + data[40:]):
+            with self.assertRaises(ValueError):
+                settings_slices(bad)
+
+    def test_missing_loader_skips_settings(self):
+        self.assertFalse(self.stage_pane())
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_installs_controller_and_matching_icon_family(self):
+        self.entry.parent.mkdir(parents=True)
+        subprocess.run(['sh', '-c', 'chown() { :; }\n' + self.stage_pane()], check=True)
+        entry = plistlib.loads(self.entry.read_bytes())['entry']
+        info = plistlib.loads((self.bundle / 'Info.plist').read_bytes())
+        self.assertEqual(entry['detail'], info['NSPrincipalClass'])
+        self.assertEqual(entry['icon'], info['CFBundleIconFile'])
+        self.assertEqual(info['CFBundleVersion'], f'{BRIDGE_REVISION}.{BRIDGE_BUILD}')
+        self.assertEqual((self.bundle / 'MirraBridge').read_bytes(), self.binary.read_bytes())
+        self.assertEqual((self.bundle / info['CFBundleExecutable']).stat().st_mode & 0o777, 0o755)
+        for suffix in ('', '@2x', '@3x'):
+            path = self.bundle / (Path(entry['icon']).stem + suffix + '.png')
+            self.assertEqual(path.read_bytes(), path.name.encode())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_failed_entry_rename_restores_working_pane(self):
+        self.entry.parent.mkdir(parents=True)
+        self.entry.write_bytes(b'old entry')
+        self.bundle.mkdir(parents=True)
+        (self.bundle / 'MirraBridge').write_bytes(b'old controller')
+        fail_entry = 'chown() { :; }\nmv() { if test "$1" = -f; then return 1; fi; command mv "$@"; }\n'
+        result = subprocess.run(['sh', '-c', fail_entry + self.stage_pane()])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.entry.read_bytes(), b'old entry')
+        self.assertEqual((self.bundle / 'MirraBridge').read_bytes(), b'old controller')
+        self.assertFalse(list(self.root.rglob('.Mirra.*')))
+
+    def test_read_only_pane_preserves_pairing_without_a_controller(self):
+        self.entry.parent.mkdir(parents=True)
+        subprocess.run(['sh', '-c', self.stage_pane(signer=None)], check=True)
+        pane = plistlib.loads(self.entry.read_bytes())
+        self.assertNotIn('bundle', pane['entry'])
+        self.assertEqual([row['key'] for row in pane['items'] if 'key' in row],
+                         ['status', 'address', 'port', 'bridge_revision', 'token'])
 
 
 class ProvisioningTests(unittest.TestCase):

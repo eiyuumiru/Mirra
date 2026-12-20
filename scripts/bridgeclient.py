@@ -19,7 +19,9 @@ import time
 import urllib.parse
 
 DEFAULT_PORT = 47820
-BRIDGE_REVISION = 3
+BRIDGE_REVISION = 4
+BRIDGE_BUILD = 1
+BRIDGE_VERSION = (BRIDGE_REVISION, BRIDGE_BUILD)
 TOKEN_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 TOKEN_LENGTH = 24
 PSK_IDENTITY = 'mirra-bridge-v1'
@@ -262,6 +264,15 @@ def bridge_revision(status):
         return None
     revision = status.get('bridge_revision', 0)
     return revision if type(revision) is int and revision >= 0 else None
+
+
+def bridge_version(status):
+    """Build zero covers bridges that advertised only their revision."""
+    revision = bridge_revision(status)
+    build = status.get('bridge_build', 0)
+    if revision is None or type(build) is not int or build < 0:
+        return None
+    return revision, build
 
 
 def has_ssh_access(config):

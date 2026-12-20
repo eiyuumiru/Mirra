@@ -1,4 +1,4 @@
-"""Replace the enrolled iPhone's bridge executable over its verified SSH connection."""
+"""Update the enrolled iPhone's bridge and Settings pane over verified SSH."""
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -9,12 +9,13 @@ from shlex import quote
 import subprocess
 import time
 
-from bridgeclient import (BRIDGE_REVISION, BridgeError, bridge_revision, has_ssh_access,
+from bridgeclient import (BRIDGE_VERSION, BridgeError, bridge_version, has_ssh_access,
                           normalize_token, request_json)
 from bridgepaths import ROOTHIDE_CODE_ROOT, ROOTHIDE_ENTITLEMENTS
 from macho import require_ios_endpoint
 from provisioning import (RootAccess, RemoteSetupError, SERVICE_DIRECTORY, SERVICE_LABEL, SERVICE_PATH,
-                          bridge_environment, keystore_ready, remote, remote_helper, signing_tool, wait_for_service)
+                          bridge_environment, keystore_ready, remote, remote_helper, signing_tool, stage_settings,
+                          wait_for_service)
 
 
 def jbroot_path(config, path):
@@ -34,7 +35,7 @@ def confirm_revision(config, token, seconds=30):
             if error.code in ('bridge_token_rejected', 'bridge_tls_unavailable'):
                 raise
         else:
-            if status == 200 and bridge_revision(reply) == BRIDGE_REVISION:
+            if status == 200 and bridge_version(reply) == BRIDGE_VERSION:
                 if not keystore_ready(reply):
                     raise RemoteSetupError('The restarted bridge lacks required keystore operations',
                                            'bridge_update_unverified')
@@ -44,10 +45,10 @@ def confirm_revision(config, token, seconds=30):
 
 
 def update_bridge(config, token, source, askpass):
-    current = bridge_revision(wait_for_service(config, token))
+    current = bridge_version(wait_for_service(config, token))
     if current is None:
         raise RemoteSetupError('Unrecognized bridge revision', 'bridge_update_unverified')
-    if current >= BRIDGE_REVISION:
+    if current >= BRIDGE_VERSION:
         return False
     if not has_ssh_access(config):
         raise RemoteSetupError('No saved SSH access for this bridge', 'bridge_update_access_missing')
@@ -104,8 +105,16 @@ restart() {{
         remote(config, [signer, '-S' + str(entitlements), str(candidate)])
         remote(config, ['chmod', '700', str(candidate)])
         capabilities = json.loads(remote_helper(config, [str(candidate), '--capabilities']))
-        if not keystore_ready(capabilities) or capabilities.get('bridge_revision') != BRIDGE_REVISION:
+        if not keystore_ready(capabilities):
             raise RemoteSetupError('The staged bridge failed its compatibility check', 'bridge_update_unverified')
+        staged = (capabilities.get('bridge_revision'), capabilities.get('bridge_build'))
+        if any(type(n) is not int for n in staged) or staged != BRIDGE_VERSION:
+            raise RemoteSetupError('The staged bridge has an unexpected version', 'bridge_update_unverified')
+        settings_binary = source / 'build/settings'
+        settings = ''
+        if settings_binary.is_file():
+            settings = stage_settings(config, str(stage), root, signer, settings_binary)
+        replaced = False
         try:
             access.run(f'''set -e
 {restart}
@@ -115,21 +124,14 @@ cp -p {quote(str(target))} {quote(str(backup))}
 mv -f {quote(str(candidate))} {quote(str(target))}
 restart
 ''')
+            replaced = True
             confirm_revision(config, token)
-        except RemoteSetupError as error:
-            if error.code in ('sudo_password_required', 'sudo_password_rejected'):
+            if settings:
+                access.run(settings)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            if (not replaced and isinstance(error, RemoteSetupError)
+                    and error.code in ('sudo_password_required', 'sudo_password_rejected')):
                 raise
-            remove_stage = False
-            access.run(f'''set -e
-{restart}
-if test -f {quote(str(backup))}; then
-    mv -f {quote(str(backup))} {quote(str(target))}
-    restart
-fi
-''')
-            remove_stage = True
-            raise
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             remove_stage = False
             access.run(f'''set -e
 {restart}

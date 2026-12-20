@@ -6,10 +6,10 @@ background support.
 ## Setup
 
 - **Connect to an Existing iPhone** pairs with a phone that already runs Mirra
-  Bridge. Select Wi-Fi or USB. For Wi-Fi, enter the bridge phone's address. For
-  USB, select it from the device list. Copy the pairing token from the phone’s
-  **Settings → Mirra Bridge** and choose **Pair iPhone**. The default bridge
-  port is 47820.
+  Bridge. Select Wi-Fi or USB. For Wi-Fi, enter the **Wi-Fi Address** shown in
+  **Settings → Mirra Bridge** on the phone. For USB, select the phone from
+  the device list. Tap **Show Pairing Token** or **Copy Token** on the phone,
+  enter the token in Mirra and choose **Pair iPhone**. The default port is 47820.
 - **Set Up a New iPhone** installs Mirra Bridge on a separate jailbroken iPhone
   running iOS 15 or later, with OpenSSH and `ldid` installed. Choose Wi-Fi or
   USB and enter the SSH account and port. Compare the displayed SSH fingerprint
@@ -43,8 +43,19 @@ complete authentication in Apple’s window.
 
 **Update Bridge** uses the saved SSH connection over Wi-Fi or USB and keeps the
 phone’s pairing token, certificate, and saved Macs. The bridge service restarts
-during the update. If this Mac paired by token only, update from a Mac with
-verified SSH access to the bridge. An expired bridge certificate can be retried
+during the update. Mirra checks the required keystore functions before replacing
+the service and again after restart. If the restarted service fails verification,
+Mirra attempts to restore the previous executable.
+
+On phones with PreferenceLoader, revision 4 also updates **Settings → Mirra
+Bridge**. If the pane failed to load in an earlier build of revision 4, choose
+**Update Bridge** again to install the matching architecture. Close Settings
+from the app switcher and reopen it. **Connection** shows the service
+status, active Wi-Fi address, port and running bridge revision. **Saved Macs**
+shows which Macs are connected and lets you remove a Mac’s saved Mirroring keys.
+
+If this Mac paired by token only, update from a Mac with verified SSH access
+to the bridge. An expired bridge certificate can be retried
 separately with **Renew Now** after updating.
 
 ## Settings

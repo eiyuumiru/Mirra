@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from configuration import ROOT
+from bridgepaths import SETTINGS_ICONS
 from installation import PACKAGE_ADAPTERS, SUPPORT_TOOLS
 from distribution import source_payload
 from interpreter import build_runtime, copy_runtime
@@ -52,12 +53,10 @@ def main():
         shutil.copyfile(source, destination)
         destination.chmod(0o700)
         files['build/' + name] = hashlib.sha256(destination.read_bytes()).hexdigest()
-    endpoint = support / 'build/endpoint'
-    shutil.copyfile(build / 'endpoint', endpoint)
-    files['build/endpoint'] = hashlib.sha256(endpoint.read_bytes()).hexdigest()
-    settings = support / 'build/settings'
-    shutil.copyfile(build / 'settings', settings)
-    files['build/settings'] = hashlib.sha256(settings.read_bytes()).hexdigest()
+    for name in ('endpoint', 'settings', *SETTINGS_ICONS):
+        destination = support / 'build' / name
+        shutil.copyfile(build / name, destination)
+        files['build/' + name] = hashlib.sha256(destination.read_bytes()).hexdigest()
     for path in copy_runtime(runtime, support / 'python'):
         files[str(path.relative_to(support))] = hashlib.sha256(path.read_bytes()).hexdigest()
     # The signed runtime is immutable. Cache writers must not add resources

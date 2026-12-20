@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mirra_bridge::bridgeclient::{self, BRIDGE_REVISION};
+use mirra_bridge::bridgeclient::{self, BRIDGE_VERSION};
 use mirra_core::activity::{self, utc_timestamp};
 use mirra_core::config::{default_root, load_config, Config};
 use mirra_core::processes::{Identity, NativeAppObserver};
@@ -36,13 +36,12 @@ pub fn bridge_update_report(config: &Config, timeout: Duration) -> Result<Option
         Err(e) if e.is_os_error() => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let revision = if status == 200 { bridgeclient::bridge_revision(&reply) } else { None };
-    Ok(update_report(config, revision))
+    let version = if status == 200 { bridgeclient::bridge_version(&reply) } else { None };
+    Ok(update_report(config, version))
 }
 
-fn update_report(config: &Config, revision: Option<i64>) -> Option<Value> {
-    let revision = revision?;
-    if revision >= BRIDGE_REVISION {
+fn update_report(config: &Config, version: Option<(i64, i64)>) -> Option<Value> {
+    if version? >= BRIDGE_VERSION {
         return None;
     }
     let (detail, actions): (&str, &[&str]) = if bridgeclient::has_ssh_access(config) {

@@ -3,6 +3,7 @@
 from shlex import quote
 
 SERVICE_DIRECTORY = '/var/mobile/Library/Mirra/Service'
+SETTINGS_ICONS = ('MirraBridge.png', 'MirraBridge@2x.png', 'MirraBridge@3x.png')
 ROOTHIDE_CODE_ROOT = '/usr/local/libexec/Mirra'
 ROOTLESS_DEPLOYMENT_ROOT = '/var/jb/var/mobile/MirraCache'
 ROOTHIDE_ENTITLEMENTS = (

@@ -29,7 +29,9 @@ use crate::pyutil::{self, is_printable, is_space, strip};
 use crate::usbmux;
 
 pub const DEFAULT_PORT: u16 = 47820;
-pub const BRIDGE_REVISION: i64 = 3;
+pub const BRIDGE_REVISION: i64 = 4;
+pub const BRIDGE_BUILD: i64 = 1;
+pub const BRIDGE_VERSION: (i64, i64) = (BRIDGE_REVISION, BRIDGE_BUILD);
 pub const TOKEN_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const TOKEN_LENGTH: usize = 24;
 pub const PSK_IDENTITY: &str = "mirra-bridge-v1";
@@ -173,7 +175,15 @@ pub fn bridge_revision(status: &Map<String, Value>) -> Option<i64> {
     if status.get("service") != Some(&Value::from("mirra-bridge")) || !pyutil::equals_number(status.get("protocol_version"), 2) {
         return None;
     }
-    match status.get("bridge_revision") {
+    version_component(status.get("bridge_revision"))
+}
+
+pub fn bridge_version(status: &Map<String, Value>) -> Option<(i64, i64)> {
+    Some((bridge_revision(status)?, version_component(status.get("bridge_build"))?))
+}
+
+fn version_component(value: Option<&Value>) -> Option<i64> {
+    match value {
         None => Some(0),
         Some(Value::Number(n)) if !n.is_f64() => n.as_i64().filter(|r| *r >= 0).or_else(|| n.as_u64().map(|_| i64::MAX)),
         Some(_) => None,

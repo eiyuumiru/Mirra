@@ -10,7 +10,7 @@
     "CoreFoundation": {
       "install_name": "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
       "framework": true,
-      "symbols": ["_CFNotificationCenterAddObserver", "_CFNotificationCenterGetDarwinNotifyCenter", "_CFNotificationCenterPostNotification", "_CFPreferencesCopyValue", "_CFPreferencesSetValue", "_CFPreferencesSynchronize", "_CFRunLoopGetMain", "_CFRunLoopRun", "_CFRunLoopStop", "___CFConstantStringClassReference", "___kCFBooleanFalse", "___kCFBooleanTrue", "_kCFPreferencesAnyHost", "_kCFPreferencesCurrentUser"]
+      "symbols": ["_CFNotificationCenterAddObserver", "_CFNotificationCenterGetDarwinNotifyCenter", "_CFNotificationCenterPostNotification", "_CFPreferencesCopyMultiple", "_CFPreferencesCopyValue", "_CFPreferencesSetValue", "_CFPreferencesSynchronize", "_CFRunLoopGetMain", "_CFRunLoopRun", "_CFRunLoopStop", "___CFConstantStringClassReference", "___kCFBooleanFalse", "___kCFBooleanTrue", "_kCFPreferencesAnyHost", "_kCFPreferencesCurrentUser"]
     },
     "Security": {
       "install_name": "/System/Library/Frameworks/Security.framework/Security",

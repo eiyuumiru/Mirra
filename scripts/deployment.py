@@ -67,7 +67,7 @@ def verify_macos_binary(path):
 
 def verify_app(app):
     import plistlib
-    from macho import require_ios_endpoint
+    from macho import require_ios_endpoint, settings_slices
     app = Path(app)
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info.get('LSMinimumSystemVersion') != MINIMUM_MACOS:
@@ -75,7 +75,7 @@ def verify_app(app):
     endpoint = app / 'Contents/Resources/Support/build/endpoint'
     require_ios_endpoint(endpoint)
     settings = app / 'Contents/Resources/Support/build/settings'
-    require_ios_endpoint(settings, filetype=8)
+    settings_slices(settings.read_bytes())
     binaries = {}
     for path in sorted(app.rglob('*')):
         if not path.is_file() or path in (endpoint, settings):
