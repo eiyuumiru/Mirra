@@ -3,11 +3,13 @@
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use mirra_core::activity::{utc_timestamp, FileLog};
 use mirra_core::redaction::{redact_bytes, redact_text};
 use mirra_core::{pyjson, sys};
+use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::cli::{self, Token};
@@ -41,7 +43,16 @@ pub fn predicate(verbose: bool) -> String {
     format!("({}) AND NOT (logType == \"debug\" AND ({}))", sources, frameworks.join(" OR "))
 }
 
-pub(crate) fn rejected_adapter(value: &Value) -> Option<&str> {
+// The kernel may include the target PID inside the quoted process name.
+static MIRRORING_PROCESS: LazyLock<Regex> = LazyLock::new(||
+    Regex::new(r"\bfor process 'iPhone Mirroring(?:\([1-9][0-9]*\))?'").unwrap());
+
+pub(crate) struct RejectedAdapter<'a> {
+    pub path: &'a str,
+    pub platform_mismatch: bool,
+}
+
+pub(crate) fn rejected_adapter(value: &Value) -> Option<RejectedAdapter<'_>> {
     if value["processID"] != 0 || value["subsystem"] != "com.apple.MobileFileIntegrity"
         || value["category"] != "library_validation_failure" {
         return None;
@@ -49,12 +60,18 @@ pub(crate) fn rejected_adapter(value: &Value) -> Option<&str> {
     let event = value["eventMessage"].as_str()?;
     let (prefix, rejection) = event.split_once("Rejecting '")?;
     let (path, reason) = rejection.split_once('\'')?;
-    if !prefix.contains("Library Validation failed") || !reason.contains("for process 'iPhone Mirroring'") {
+    if !prefix.contains("Library Validation failed") || !MIRRORING_PROCESS.is_match(reason) {
         return None;
     }
     let (_, staged) = path.rsplit_once("/Mirra/current/runtime/native-")?;
     let (run, library) = staged.split_once('/')?;
-    (!run.is_empty() && matches!(library, "media.dylib" | "sockets.dylib")).then_some(path)
+    if run.is_empty() || !matches!(library, "media.dylib" | "sockets.dylib") {
+        return None;
+    }
+    Some(RejectedAdapter {
+        path,
+        platform_mismatch: reason.contains("mapping process is a platform binary, but mapped file is not"),
+    })
 }
 
 /// `project(raw, verbose)`: one viewer entry for an ndjson log record.
@@ -65,9 +82,9 @@ pub fn project(raw: &[u8], verbose: bool) -> Option<Value> {
 fn project_with(raw: &[u8], verbose: bool, platform_rejection: impl FnOnce(&str)) -> Option<Value> {
     let value: Value = serde_json::from_slice(raw).ok()?;
     if value["processID"] == 0 || value["subsystem"] == "com.apple.MobileFileIntegrity" {
-        let path = rejected_adapter(&value)?;
-        if value["eventMessage"].as_str()?.contains("mapping process is a platform binary, but mapped file is not") {
-            platform_rejection(path);
+        let rejected = rejected_adapter(&value)?;
+        if rejected.platform_mismatch {
+            platform_rejection(rejected.path);
         }
         return Some(notice("Apple Mirroring", "error",
             "Library Validation rejected a Mirra library in iPhone Mirroring. Check Mac compatibility."));
@@ -310,7 +327,7 @@ mod tests {
         let reason = "mapping process is a platform binary, but mapped file is not";
         let line = json!({"processID": 0, "subsystem": "com.apple.MobileFileIntegrity",
             "category": "library_validation_failure", "eventMessage":
-                format!("Library Validation failed: Rejecting '{path}' for process 'iPhone Mirroring', reason: {reason}")})
+                format!("Library Validation failed: Rejecting '{path}' (Team ID: none, platform: no) for process 'iPhone Mirroring(31884)' (Team ID: N/A, platform: yes), reason: {reason}")})
             .to_string();
         let capture = |line: &str| {
             let entry = project_with(line.as_bytes(), false, |path| preflight::record_platform_rejection(&service, path));
@@ -328,6 +345,12 @@ mod tests {
         capture(&line);
         assert!(preflight::recorded_rejection(&run));
         assert!(!preflight::recorded_rejection(&run.with_file_name("native-20261208-070502")));
+        std::fs::remove_file(run.join("platform-rejection.json")).unwrap();
+        let other = line.replace(reason, "other failure");
+        assert!(preflight::rejected_in(other.as_bytes(), &run, &service));
+        assert!(!preflight::recorded_rejection(&run));
+        assert!(preflight::rejected_in(format!("{other}\n{line}").as_bytes(), &run, &service));
+        assert!(preflight::recorded_rejection(&run));
     }
 
     #[test]

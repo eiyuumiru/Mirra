@@ -52,15 +52,26 @@ pub(crate) fn recent_rejection(directory: &Path) -> bool {
     let command = ["/usr/bin/log", "show", "--last", "2m", "--style", "ndjson",
         "--predicate", logstream::VALIDATION_PREDICATE];
     let options = RunOptions::new().capture().timeout_secs(2.0).check();
-    run(&command, &options).is_ok_and(|output| rejected_in(&output.stdout, directory))
+    run(&command, &options).is_ok_and(|output| rejected_in(&output.stdout, directory, &NativeService::new()))
 }
 
-fn rejected_in(output: &[u8], directory: &Path) -> bool {
-    output.split(|b| *b == b'\n').any(|line| {
-        let Ok(value) = serde_json::from_slice::<Value>(line) else { return false };
-        let Some(path) = logstream::rejected_adapter(&value) else { return false };
-        adapter_path(&util::home(), path).parent() == Some(directory)
-    })
+pub(crate) fn rejected_in(output: &[u8], directory: &Path, service: &NativeService) -> bool {
+    let mut rejected = false;
+    for line in output.split(|b| *b == b'\n') {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else { continue };
+        let Some(adapter) = logstream::rejected_adapter(&value) else { continue };
+        if adapter_path(&service.home, adapter.path).parent() != Some(directory) {
+            continue;
+        }
+        rejected = true;
+        // Status refreshes do not reread the archive. Keep a confirmed
+        // platform failure for the same active run as the live reader does.
+        if adapter.platform_mismatch {
+            record_platform_rejection(service, adapter.path);
+            break;
+        }
+    }
+    rejected
 }
 
 /// Observe live bridge/launch health without changing the service.
@@ -84,6 +95,8 @@ mod tests {
 
     #[test]
     fn only_a_kernel_rejection_of_the_current_mirroring_adapters_counts() {
+        let service = NativeService::new();
+        let rejected_in = |output: &[u8], directory: &Path| super::rejected_in(output, directory, &service);
         let relative = "Library/Application Support/Mirra/current/runtime/native-20261208-070501";
         let directory = util::home().join(relative);
         let event = format!("Library Validation failed:\nRejecting '~/{relative}/media.dylib'\n\
@@ -93,6 +106,24 @@ mod tests {
             "eventMessage": event});
         let line = record.to_string();
         assert!(rejected_in(format!("bad json\n{line}\n").as_bytes(), &directory));
+        for library in ["media.dylib", "sockets.dylib"] {
+            for process in ["iPhone Mirroring", "iPhone Mirroring(31884)"] {
+                let message = line.replace("media.dylib", library).replace("iPhone Mirroring", process);
+                assert!(rejected_in(message.as_bytes(), &directory), "{process}");
+                assert!(!rejected_in(message.as_bytes(), &directory.with_file_name("native-other")));
+                for verbose in [false, true] {
+                    let entry = logstream::project(message.as_bytes(), verbose).unwrap();
+                    assert_eq!(entry["level"], "error");
+                    assert!(!entry.to_string().contains(relative));
+                    assert!(!entry.to_string().contains("31884"));
+                }
+            }
+        }
+        for suffix in ["()", "(0)", "(-1)", "(+1)", "(1x)", "(１２)", "(1", "(1) Helper", " Helper(1)"] {
+            let message = line.replace("iPhone Mirroring", &format!("iPhone Mirroring{suffix}"));
+            assert!(!rejected_in(message.as_bytes(), &directory), "{suffix}");
+            assert!(logstream::project(message.as_bytes(), true).is_none());
+        }
         assert!(!rejected_in(line.as_bytes(), &directory.with_file_name("native-other")));
         let mut absolute = record.clone();
         absolute["eventMessage"] = json!(event.replace('~', &util::text(&util::home())).replace("media.", "sockets."));
@@ -104,9 +135,6 @@ mod tests {
         }
         for verbose in [false, true] {
             assert!(logstream::predicate(verbose).contains(logstream::VALIDATION_PREDICATE));
-            let entry = logstream::project(line.as_bytes(), verbose).unwrap();
-            assert_eq!(entry["level"], "error");
-            assert!(!entry.to_string().contains(relative));
             assert!(logstream::project(line.replace("media.", "private.").as_bytes(), verbose).is_none());
         }
     }
