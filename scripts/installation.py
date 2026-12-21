@@ -1,5 +1,6 @@
 """Install and control per-user native support from a stable private directory."""
 import argparse
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 import hashlib
@@ -36,8 +37,27 @@ PACKAGE_SCHEMA = 5
 CLI_SUPPORT_REVISION = 40
 CERTIFICATE_LOCK_REVISION = 45
 BRIDGE_UPDATE_REVISION = 47
-SUPPORT_REVISION = 56
+SUPPORT_REVISION = 57
 BRIDGE_UPDATE_FILES = ('build/endpoint', 'config/endpoint.plist')
+RECOVERY_JOURNALS = {'launch.json': 'app launch', 'decoder-route.json': 'video decoder', 'sharing.json': 'sharing'}
+
+
+class RecoveryPending(RuntimeError):
+    """Keep the underlying error private while identifying the blocked step."""
+    def __init__(self, journal, detail):
+        super().__init__(detail)
+        component = RECOVERY_JOURNALS[journal]
+        self.message = (f'Mirra could not finish restoring {component} support on this Mac. '
+                        'Quit iPhone Mirroring and retry. If this persists, keep the diagnostics.')
+
+
+@contextmanager
+def recovery_step(journal, operation):
+    try:
+        with activity.operation('Service', operation):
+            yield
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise RecoveryPending(journal, str(error)) from error
 
 
 class NativeService:
@@ -182,39 +202,47 @@ class NativeService:
             with activity.operation('Service', 'stop support for update'):
                 self.stop()
             with activity.operation('Service', 'update support using saved bridge'):
-                with backend_lease():
-                    self.prepare(replace_package=True)
+                self.prepare(replace_package=True)
         return self.install()
 
-    def recover_pending(self):
-        """Restore a stopped installation before moving its journaled runtime."""
-        cache = Path.home() / 'Library/Caches/Mirra'
-        pending = any((cache / name).exists() for name in ('launch.json', 'sharing.json', 'decoder-route.json'))
-        current = self.status()
-        if not pending and (not current.get('run') or current.get('last_cleanup_verified')):
-            return
-        if current.get('registered') or current.get('supervisor_alive'):
-            raise RuntimeError('Stop native support before recovering its previous session')
+    def recover_native_routes(self):
+        """Reconcile leftover launch and decoder ownership under the backend lease."""
         from launcher import NativeLaunchAgent
         from sharingd import SharingdAgent
         import decoder_route
 
         runtime = self.package / 'runtime'
-        sharing = SharingdAgent().read_journal()
-        if sharing is not None:
-            previous = Path(sharing['directory'])
-            if (previous.parent.parent != runtime or not previous.parent.name.startswith('native-')
-                    or not previous.name.startswith('backend-')):
-                raise RuntimeError('Pending sharingd recovery belongs to another installation; it was preserved')
-            if not backend_children_stopped(previous):
-                raise RuntimeError('Previous backend children are still running; package update was deferred')
-        with activity.operation('Service', 'recover previous app launch support'):
-            NativeLaunchAgent.recover_abandoned(runtime_root=runtime)
-        if decoder_route.JOURNAL.exists():
-            with activity.operation('Service', 'recover previous decoder'):
+        cache = Path.home() / 'Library/Caches/Mirra'
+        with recovery_step('sharing.json', 'check previous sharing support'):
+            sharing = SharingdAgent().read_journal()
+            if sharing is not None:
+                previous = Path(sharing['directory'])
+                if (previous.parent.parent != runtime or not previous.parent.name.startswith('native-')
+                        or not previous.name.startswith('backend-')):
+                    raise RuntimeError('Pending sharingd recovery belongs to another installation; it was preserved')
+                if not backend_children_stopped(previous):
+                    raise RuntimeError('Previous backend children are still running; package update was deferred')
+        if (cache / 'launch.json').exists():
+            with recovery_step('launch.json', 'recover previous app launch support'):
+                NativeLaunchAgent.recover_abandoned(runtime_root=runtime)
+        if (cache / 'decoder-route.json').exists():
+            with recovery_step('decoder-route.json', 'recover previous decoder'):
                 descriptor = decoder_route.acquire()
                 os.close(descriptor)
-        with activity.operation('Service', 'recover previous sharing support'):
+
+    def recover_pending(self):
+        """Restore a stopped installation before moving its journaled runtime."""
+        cache = Path.home() / 'Library/Caches/Mirra'
+        pending = any((cache / name).exists() for name in RECOVERY_JOURNALS)
+        current = self.status()
+        if not pending and (not current.get('run') or current.get('last_cleanup_verified')):
+            return
+        if current.get('registered') or current.get('supervisor_alive'):
+            raise RuntimeError('Stop native support before recovering its previous session')
+        from sharingd import SharingdAgent
+
+        self.recover_native_routes()
+        with recovery_step('sharing.json', 'recover previous sharing support'):
             # Cleanup could not be verified while stopping, so hand sharingd back
             # to Apple (a detached adapter included) to complete verification.
             recovered = SharingdAgent.recover_abandoned(restore_detached=True)
@@ -307,7 +335,22 @@ class NativeService:
             raise RuntimeError('Pair with the Mirra Bridge service in Setup before updating this SSH-era installation; existing support was preserved')
         cls.validate_credentials(config)
 
+    def require_stopped(self):
+        if self.registration():
+            raise RuntimeError('Stop the service before replacing its package')
+        if self.state.exists():
+            self.private_file(self.state)
+            birth = json.loads(self.state.read_text())['supervisor_birth']
+            if process_birth(birth[0]) == tuple(birth):
+                raise RuntimeError('Wait for native support cleanup before replacing its package')
+
     def prepare(self, config=None, replace_package=False):
+        if replace_package:
+            with backend_lease():
+                return self._prepare(config, replace_package)
+        return self._prepare(config, replace_package)
+
+    def _prepare(self, config, replace_package):
         os.umask(0o077)
         self.base.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.base.stat().st_uid != os.getuid() or self.base.stat().st_mode & 0o077:
@@ -318,8 +361,7 @@ class NativeService:
             installed_manifest = self.validate_package()
             if not replace_package:
                 return {'package': str(self.package), 'already_prepared': True}
-            if self.registration():
-                raise RuntimeError('Stop the service before replacing its package')
+            self.require_stopped()
         if config is None:
             # Updating source must not reset a working bridge to repo defaults.
             config = load_config(self.package / 'config.json' if self.package.exists() else None)
@@ -330,6 +372,9 @@ class NativeService:
         else:
             self.validate_credentials(config)
         if self.package.exists():
+            # A verified stop describes the last run. Older journals can still
+            # reference this runtime, independently of the detached adapter.
+            self.recover_native_routes()
             # A new adapter, or a different bridge, needs Apple's sharingd back
             # first. An update that ships the identical adapter keeps the detached
             # one: a new sharingd process makes the iPhone ask for its passcode.
@@ -340,15 +385,8 @@ class NativeService:
             if keep_sharingd:
                 activity.emit('Service', 'kept detached sharingd for update; adapter unchanged')
             else:
-                with activity.operation('Service', 'restore sharingd for update'):
+                with recovery_step('sharing.json', 'restore sharingd for update'):
                     SharingdAgent.restore_detached()
-            if self.registration():
-                raise RuntimeError('Stop the service before replacing its package')
-            if self.state.exists():
-                self.private_file(self.state)
-                birth = json.loads(self.state.read_text())['supervisor_birth']
-                if process_birth(birth[0]) == tuple(birth):
-                    raise RuntimeError('Wait for native support cleanup before replacing its package')
             old_config = load_config(self.package / 'config.json')
             previous_definition = self.definition(old_config, manifest=installed_manifest)
             if self.plist.exists() or self.plist.is_symlink():
@@ -356,15 +394,6 @@ class NativeService:
                 existing = plistlib.loads(self.plist.read_bytes())
                 if existing in self.previous_definitions(old_config, installed_manifest):
                     previous_definition = existing
-            # Never move runtime paths referenced by pending recovery journals.
-            for name in ('launch.json', 'sharing.json', 'decoder-route.json'):
-                journal = Path.home() / 'Library/Caches/Mirra' / name
-                # A kept detached sharingd only names its old directory; restoring
-                # it later tolerates that directory having moved with the package.
-                if name == 'sharing.json' and keep_sharingd:
-                    continue
-                if journal.exists():
-                    raise RuntimeError('Finish native session cleanup before replacing the package')
         staging = Path(tempfile.mkdtemp(prefix='.package-', dir=self.base))
         try:
             files = []
@@ -425,7 +454,18 @@ class NativeService:
                 manifest['previous_definition'] = previous_definition
             write_state(staging / 'manifest.json', manifest)
             subprocess.run([sys.executable, '-E', '-s', '-B', '-m', 'compileall', '-q', str(staging / 'scripts')], check=True, timeout=30)
-            if self.package.exists():
+            if previous_definition is not None:
+                # Recheck after staging. Only the matching detached adapter can
+                # survive moving the old runtime out of the way.
+                self.require_stopped()
+                for name in RECOVERY_JOURNALS:
+                    if not os.path.lexists(Path.home() / 'Library/Caches/Mirra' / name):
+                        continue
+                    if name == 'sharing.json' and keep_sharingd:
+                        with recovery_step(name, 'verify detached sharing support'):
+                            if SharingdAgent.detached_matches(manifest['files']['build/keystore.dylib']):
+                                continue
+                    raise RecoveryPending(name, 'Finish native session cleanup before replacing the package')
                 backup = self.base / ('previous-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
                 self.package.rename(backup)
             staging.rename(self.package)

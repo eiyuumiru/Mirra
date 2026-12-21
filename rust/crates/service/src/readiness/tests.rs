@@ -326,10 +326,12 @@ fn legacy_package_offers_update_without_reading_status() {
     write_state(&f.service.package.join("config.json"), &json!({
         "backend": {"transport": "ssh", "service": {"token_file": util::text(&f.service.package.join("private/token"))}}
     })).unwrap();
-    *f.service.manifest.lock().unwrap() = Ok(object(json!({"schema_version": 4})));
-    let result = f.observe();
-    assert_eq!(result["state"], "update_available");
-    assert_eq!(result["actions"], json!(["install", "guide"]));
+    for manifest in [json!({"schema_version": 4}), json!({"schema_version": 5, "support_revision": 56})] {
+        *f.service.manifest.lock().unwrap() = Ok(object(manifest));
+        let result = f.observe();
+        assert_eq!(result["state"], "update_available");
+        assert_eq!(result["actions"], json!(["install", "guide"]));
+    }
     assert_eq!(*f.service.status_calls.lock().unwrap(), 0);
 }
 

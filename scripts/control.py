@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from certificates import CertificateError, current_certificate
 from configuration import load_config
-from installation import CERTIFICATE_LOCK_REVISION, NativeService
+from installation import CERTIFICATE_LOCK_REVISION, NativeService, RecoveryPending
 from readiness import bridge_update_report, observe
 from activity import capture, FileLog, emit, poll_errors
 from preflight import check as check_connection
@@ -62,6 +62,8 @@ def control():
             getattr(service, args.action)()
         if args.action not in ('preflight', 'renew'):
             value = {'ok': True, 'report': observe(service)}
+    except RecoveryPending as error:
+        value = {'ok': False, 'message': error.message, 'report': observe(service)}
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
         # Exception messages can contain private paths/account information.
         # The separate CLI remains available for owner-local detailed diagnosis.

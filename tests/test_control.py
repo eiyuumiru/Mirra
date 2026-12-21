@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import control
 from activity import capture
 from certificates import CertificateError
-from installation import CERTIFICATE_LOCK_REVISION, NativeService
+from installation import CERTIFICATE_LOCK_REVISION, NativeService, RecoveryPending
 
 
 class ControlReplyTests(unittest.TestCase):
@@ -50,6 +50,15 @@ class ControlReplyTests(unittest.TestCase):
         self.assertFalse(reply['ok'])
         self.assertNotIn('PRIVATE_ACCOUNT_DETAIL', json.dumps(reply))
         self.assertEqual(events, [])
+
+    def test_recovery_failure_identifies_component_without_private_details(self):
+        for journal, component in [('launch.json', 'app launch'), ('decoder-route.json', 'video decoder'),
+                                   ('sharing.json', 'sharing')]:
+            self.service.update_saved.side_effect = RecoveryPending(journal, 'PRIVATE_ACCOUNT_DETAIL')
+            status, reply, events = self.invoke()
+            self.assertEqual(status, 1)
+            self.assertIn(component, reply['message'])
+            self.assertNotIn('PRIVATE_ACCOUNT_DETAIL', json.dumps([reply, events]))
 
     def test_successful_update_preserves_the_protocol_and_action(self):
         status, reply, events = self.invoke()

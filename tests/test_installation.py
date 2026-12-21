@@ -537,6 +537,107 @@ class NativeServiceTests(unittest.TestCase):
         for name, data in credentials.items():
             self.assertEqual(getattr(current, name).read_bytes(), data)
 
+    def verified_session_with_journals(self):
+        cache, run, stage = self.pending_session()
+        write_state(run / 'result.json', {'launch_agent_restored': {'state': 'running'},
+            'backend_cleanup': {'cleanup_verified': True}, 'decoder_route': {'enabled': False}})
+        self.assertTrue(self.service.status()['last_cleanup_verified'])
+        return cache, stage
+
+    def test_saved_update_reconciles_journals_even_after_verified_stop(self):
+        cache, stage = self.verified_session_with_journals()
+        config = load_config(self.service.package / 'config.json')
+        token = config.token_file.read_bytes()
+        self.service.update_saved()
+        self.assertFalse(list(cache.glob('*.json')))
+        self.assertTrue(json.loads((stage / 'restored.json').read_text())['original_avc_restored'])
+        self.assertEqual(load_config(self.service.package / 'config.json'), config)
+        self.assertEqual(config.token_file.read_bytes(), token)
+        self.assertFalse(self.service.needs_update())
+        self.updated_start.assert_called_once()
+
+    def test_setup_finish_recovers_launch_journal_after_verified_stop(self):
+        from onboarding import SetupWizard
+        cache, _ = self.verified_session_with_journals()
+        (cache / 'decoder-route.json').unlink()
+        wizard = SetupWizard(service=self.service, root=self.source)
+        identifier = 'a' * 32
+        directory, _, ready = wizard.paths(identifier)
+        directory.mkdir(parents=True, mode=0o700)
+        wizard.save({'schema_version': 1, 'id': identifier, 'phase': 'ready'})
+        write_state(ready, self.config.as_dict())
+        with patch.object(wizard, 'host_check'), patch('readiness.observe', return_value={'state': 'ready'}):
+            with patch('ownership.process_birth', return_value=(42, os.getuid(), 100, 1)), \
+                    self.assertRaisesRegex(RuntimeError, 'still running') as blocked:
+                wizard.finish(identifier)
+            reply = wizard.failure(identifier, 'finish', blocked.exception)
+            self.assertEqual(reply['phase'], 'ready')
+            self.assertIn('app launch', reply['error'])
+            self.assertNotIn('still running', reply['error'])
+            self.assertEqual(wizard.finish(identifier)['phase'], 'installed')
+        self.assertFalse(list(cache.glob('*.json')))
+        self.updated_start.assert_called_once()
+
+    def test_verified_stop_keeps_matching_detached_adapter_during_decoder_recovery(self):
+        cache, stage = self.verified_session_with_journals()
+        (cache / 'launch.json').unlink()
+        journal = cache / 'sharing.json'
+        original = journal.read_bytes()
+        with patch('sharingd.SharingdAgent.detached_matches', return_value=True), \
+                patch('sharingd.SharingdAgent.restore_detached') as restore:
+            self.service.update_saved()
+        restore.assert_not_called()
+        self.assertEqual(journal.read_bytes(), original)
+        self.assertTrue((stage / 'restored.json').is_file())
+        self.assertFalse((cache / 'decoder-route.json').exists())
+
+    def test_verified_stop_cannot_override_running_backend_child(self):
+        cache, _ = self.verified_session_with_journals()
+        before = (self.service.package / 'manifest.json').read_bytes()
+        journals = {path: path.read_bytes() for path in cache.glob('*.json')}
+        with patch('supervisor.process_birth', return_value=(44, os.getuid(), 100, 2)), \
+                self.assertRaisesRegex(RuntimeError, 'backend children are still running'):
+            self.service.update_saved()
+        self.assert_update_preserved(before, journals)
+        self.service.update_saved()
+        self.updated_start.assert_called_once()
+
+    def test_journal_created_during_staging_prevents_package_move(self):
+        cache, _ = self.verified_session_with_journals()
+        before = (self.service.package / 'manifest.json').read_bytes()
+        journal = cache / 'launch.json'
+        data = journal.read_bytes()
+
+        def stage(command, **kwargs):
+            if 'compileall' in command:
+                journal.write_bytes(data)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch('installation.subprocess.run', side_effect=stage), \
+                self.assertRaisesRegex(RuntimeError, 'Finish native session cleanup'):
+            self.service.update_saved()
+        self.assert_update_preserved(before, {journal: data})
+        self.assertFalse(list(self.service.base.glob('.package-*')))
+
+    def test_detached_adapter_must_still_match_the_staged_package(self):
+        cache, _ = self.verified_session_with_journals()
+        before = (self.service.package / 'manifest.json').read_bytes()
+        journal = cache / 'sharing.json'
+        original = journal.read_bytes()
+        with patch('sharingd.SharingdAgent.detached_matches', side_effect=[True, False]), \
+                self.assertRaisesRegex(RuntimeError, 'Finish native session cleanup'):
+            self.service.update_saved()
+        self.assert_update_preserved(before, {journal: original})
+
+    def test_selected_bridge_replacement_observes_backend_lease(self):
+        from supervisor import backend_lease
+        cache, _ = self.verified_session_with_journals()
+        before = (self.service.package / 'manifest.json').read_bytes()
+        journals = {path: path.read_bytes() for path in cache.glob('*.json')}
+        with backend_lease(), self.assertRaises(BlockingIOError):
+            self.service.prepare(self.config, replace_package=True)
+        self.assert_update_preserved(before, journals)
+
     def missing_runtime_session(self, *, running=True):
         """The captured Wins state: an older sharingd job outlives its removed runtime."""
         import decoder_route

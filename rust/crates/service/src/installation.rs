@@ -38,7 +38,7 @@ pub const PACKAGE_SCHEMA: i64 = 5;
 pub const CLI_SUPPORT_REVISION: i64 = 40;
 pub const CERTIFICATE_LOCK_REVISION: i64 = 45;
 pub const BRIDGE_UPDATE_REVISION: i64 = 47;
-pub const SUPPORT_REVISION: i64 = 56;
+pub const SUPPORT_REVISION: i64 = 57;
 pub const BRIDGE_UPDATE_FILES: [&str; 2] = ["build/endpoint", "config/endpoint.plist"];
 /// `interpreter.ENTRYPOINT`
 pub const ENTRYPOINT: &str = "bin/python3";

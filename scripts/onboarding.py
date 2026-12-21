@@ -16,7 +16,7 @@ from bridgeupdate import update_bridge
 from transport import EndpointError
 from compatibility import inspect_media_profile, supported_apple_app
 from configuration import ROOT, load_config
-from installation import NativeService
+from installation import NativeService, RecoveryPending
 from state import write_state
 from forwarder import USBForwarder
 from usbmux import list_devices, product_type
@@ -401,6 +401,8 @@ class SetupWizard:
                 'Mirra could not verify this bridge. Check its address, port and pairing token, then retry.'))
             return {'phase': 'new', 'mode': 'existing', 'error': message, 'error_code': code}
         message = SETUP_MESSAGES[code] if code else hints.get(action, 'Setup could not finish. Reopen setup and try again.')
+        if isinstance(error, RecoveryPending):
+            message = error.message
         if action == 'begin':
             identifier = self.started_id
         elif identifier is None and self.active.exists():
