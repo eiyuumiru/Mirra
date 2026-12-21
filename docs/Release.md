@@ -3,13 +3,13 @@
 `VERSION` supplies the release version. `config/release.json` supplies internal
 bundle metadata and the repository URL. Package filenames use that version.
 
-The release version is **0.2.2** (build **37**). See the
+The release version is **0.2.2** (build **38**). See the
 [changelog](../CHANGELOG.md#022) and [upgrade steps](Installation.md#update-the-app).
 All six Rust crates inherit the app version from `rust/Cargo.toml`.
 
 | Component | v0.2.1 | v0.2.2 |
 | --- | --- | --- |
-| Mac support revision | 55 | 56 |
+| Mac support revision | 55 | 57 |
 | Mirra Bridge revision | 2 | 4 |
 | Support package schema | 5 | 5 |
 | Bridge protocol | 2 | 2 |
@@ -40,14 +40,15 @@ make package
 The command creates `Mirra-v<version>.dmg` under `dist/app` and prints its SHA-256.
 Stage the selected DMG under `dist/v<version>/` alongside `SHA256SUMS` and
 `RELEASE-NOTES.md`, following the v0.1.0 release layout. Keep internal build
-numbers out of release asset names. The internal bundle number advances once
-per release. Versions 0.1.0 through 0.1.3 used 31 through 34, and versions
-0.2.0 through 0.2.2 use 35 through 37.
+numbers out of release asset names. Advance the internal bundle number for
+each published build. The original v0.2.2 tag points to build 37 (support 56).
+The updated DMG uses build 38 (support 57). Link the exact build commit in the
+release notes so users can download the matching source.
 
 ## Release signing
 
-The local v0.2.2 build uses ad-hoc signing and is not notarized.
-The v0.2.1 distribution used a persistent self-signed certificate. Signature
+Local builds use ad-hoc signing. The v0.2.2 distribution uses a new
+self-signed Mirra certificate and has no Apple notarization. Signature
 verification checks integrity. Apple trust and Gatekeeper approval require
 separate checks. Record the signing identity and notarization status of the
 final DMG in its release notes.

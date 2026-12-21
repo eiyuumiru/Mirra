@@ -2,6 +2,12 @@
 
 ## 0.2.2
 
+- Build 38 recognizes Library Validation messages with a process ID and
+  remembers confirmed platform rejections found in recent logs for the
+  current session (#9).
+- Recover stale launch and decoder state during setup and updates. Recheck
+  ownership before replacing support and identify the component that still
+  needs cleanup (#10).
 - Report **macOS blocked Mirroring support** when Library Validation rejects
   an adapter in the current support session. Connect checks recent kernel logs
   before another launch. Update Bridge stays available to Macs with verified
@@ -26,14 +32,15 @@
   the phone’s Settings app. Show the running bridge revision and reveal
   the pairing token on demand.
 
-Upgrading from v0.2.1 refreshes Mac support to revision 56 and offers Mirra
+Upgrading from v0.2.1 or v0.2.2 build 37 refreshes Mac support to revision 57 and offers Mirra
 Bridge revision 4 through verified SSH. See [Update the app](docs/Installation.md#update-the-app).
 
-Local validation passed 453 Python tests, 417 Rust workspace tests, the
+Local validation passed 461 Python tests, 417 Rust workspace tests, the
 separate Rust decoder profile probe, 43 Swift interface checks and 133 endpoint
 protocol scenarios. Both affected PatcherSupportPkg 2.0.10 wrappers passed
-offline reservation and secure coding checks. Live Mirroring on a patched Mac
-and the updated iOS 15 resolver on a physical bridge still need verification.
+offline reservation and secure coding checks. A local build 38 upgrade from
+revision 56 displayed a live iPhone screen on macOS 26.7.3. The affected OCLP
+hosts and the updated iOS 15 resolver still need hardware verification.
 
 ## 0.2.1
 

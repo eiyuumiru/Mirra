@@ -89,8 +89,9 @@ Quit Mirra, open the new DMG and drag Mirra.app to Applications, replacing the
 earlier copy when Finder asks. Eject the image and open the updated app. Keep
 one installed copy to avoid duplicate Launchpad entries.
 
-Saved setup and logs live separately in Application Support. When upgrading
-from v0.2.1 to v0.2.2, check both the Mac and the bridge iPhone.
+Saved setup and logs live separately in Application Support. If you already
+installed v0.2.2 build 37, download the updated v0.2.2 DMG and replace the app
+to get build 38. Then update Mac support from revision 56 to 57.
 
 1. On the Mac, choose **Update and Connect** in Setup or **Update Support**
    in Settings. Mirra refreshes the background service and adapters using
